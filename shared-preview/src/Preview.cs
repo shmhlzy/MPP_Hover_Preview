@@ -1,0 +1,386 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace TrackpadForceClick
+{
+    internal static class Preview
+    {
+        private static readonly int[] PreviewModifiers = { 0x10, 0x11, 0x12, 0x5b, 0x5c };
+        private static readonly object CustomPeekPathLock = new object();
+        private static string customPeekPath;
+        private static int customPeekPathCheckedAt;
+        private static bool hasCustomPeekPathResult;
+
+        private static bool IsDesktopWindow(IntPtr window)
+        {
+            string cls = Native.ClassName(window);
+            return cls == "Progman" || cls == "WorkerW";
+        }
+
+        // A press on a desktop icon can leave GetForegroundWindow null until the
+        // user releases the button. Bind to the actual desktop list under the
+        // pointer, independently of the foreground used by the Peek hotkey.
+        internal static PreviewTarget CaptureDesktopAtPoint(IntPtr foregroundAtDown)
+        {
+            Point point;
+            if (!Native.GetPhysicalCursorPos(out point)) return null;
+            return DesktopSurfaceAt(point, foregroundAtDown);
+        }
+
+        internal static PreviewTarget DesktopSurfaceAt(Point point, IntPtr foregroundAtDown)
+        {
+            foreach (int key in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+                if (Native.GetAsyncKeyState(key) < 0) return null;
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (!AllowsDesktopForeground(foregroundAtDown, foreground, IsDesktopWindow(foreground))) return null;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            IntPtr root = Native.GetAncestor(hit,2);
+            return DesktopItemSurface(point, hit, root, foregroundAtDown);
+        }
+
+        private static PreviewTarget DesktopItemSurface(Point point, IntPtr hit, IntPtr root, IntPtr foregroundAtDown)
+        {
+            if (!IsDesktopWindow(root) || Native.ClassName(hit) != "SysListView32" ||
+                Native.ClassName(Native.GetAncestor(hit,1)) != "SHELLDLL_DefView") return null;
+            return new PreviewTarget { Foreground = root, Hit = hit, Point = point, Desktop = true,
+                DesktopFromPointer = true, ForegroundAtDown = foregroundAtDown };
+        }
+
+        internal static bool AllowsDesktopForeground(IntPtr atDown, IntPtr now, bool nowDesktop)
+        {
+            return now == IntPtr.Zero || now == atDown || nowDesktop;
+        }
+
+        internal static bool CanShareDesktop(PreviewTarget source, PreviewTarget foreground)
+        {
+            return source != null && source.DesktopFromPointer && source.DesktopItemSelected &&
+                foreground != null && foreground.Desktop && !foreground.DesktopFromPointer &&
+                foreground.Hit == source.Hit && foreground.Point == source.Point;
+        }
+
+        internal static PreviewTarget CaptureExplorerAtPoint(IntPtr originRoot, IntPtr foregroundAtDown)
+        {
+            Point point;
+            return Native.GetPhysicalCursorPos(out point) ? ExplorerSurfaceAt(point,originRoot,foregroundAtDown) : null;
+        }
+
+        internal static PreviewTarget ExplorerSurfaceAt(Point point, IntPtr originRoot, IntPtr foregroundAtDown)
+        {
+            string cls = Native.ClassName(originRoot);
+            if (cls != "CabinetWClass" && cls != "ExploreWClass") return null;
+            foreach (int key in new int[] { 0x10,0x11,0x12,0x5b,0x5c })
+                if (Native.GetAsyncKeyState(key) < 0) return null;
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (foreground != IntPtr.Zero && foreground != foregroundAtDown && foreground != originRoot) return null;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            if (Native.GetAncestor(hit,2) != originRoot) return null;
+            return ExplorerItemSurface(point, hit, originRoot, foregroundAtDown);
+        }
+
+        private static PreviewTarget ExplorerItemSurface(Point point, IntPtr hit, IntPtr root, IntPtr foregroundAtDown)
+        {
+            // Win11 tabs host separate shell views under the same CabinetWClass.
+            // A navigation-tree or address-bar hit cannot identify a file-view item.
+            for (IntPtr view=hit; view!=IntPtr.Zero && view!=root; view=Native.GetAncestor(view,1))
+                if (Native.ClassName(view) == "SHELLDLL_DefView")
+                    return new PreviewTarget { Foreground=root, ForegroundAtDown=foregroundAtDown,
+                        Hit=hit, ShellView=view, ExplorerFromPointer=true, Point=point };
+            return null;
+        }
+
+        internal const string CommonDialogClass = "#32770";
+        private const string PickerContainerClass = "DUIViewWndClassName";
+
+        internal static PreviewTarget CommonPickerItemSurface(Point point, IntPtr hit, IntPtr dialog, IntPtr foregroundAtDown)
+        {
+            if (Native.ClassName(dialog) != CommonDialogClass) return null;
+            IntPtr view = PickerViewAncestor(hit, dialog);
+            if (view == IntPtr.Zero)
+            {
+                // Native hit testing can return a containing control while the
+                // new item view is becoming available. Never cross a sibling control.
+                view = Native.VisibleExplorerViewAt(dialog, point);
+                if (view == IntPtr.Zero || (hit != dialog && !Native.IsChild(hit, view)) ||
+                    PickerViewAncestor(view, dialog) != view) return null;
+                hit = view;
+            }
+            return new PreviewTarget { Foreground = dialog, ForegroundAtDown = foregroundAtDown,
+                Hit = hit, ShellView = view, CommonPicker = true, Point = point };
+        }
+
+        private static IntPtr PickerViewAncestor(IntPtr hit, IntPtr dialog)
+        {
+            IntPtr shellView = IntPtr.Zero;
+            for (IntPtr window = hit; window != IntPtr.Zero && window != dialog; window = Native.GetAncestor(window, 1))
+            {
+                string type = Native.ClassName(window);
+                if (type == "SHELLDLL_DefView" && Native.IsWindowVisible(window)) shellView = window;
+                if (type == PickerContainerClass && shellView != IntPtr.Zero && Native.IsChild(dialog, window))
+                    return shellView;
+            }
+            return IntPtr.Zero;
+        }
+
+        internal static bool MayAwaitCommonPickerView(Point point, IntPtr hit, IntPtr dialog)
+        {
+            // Only a hit on an ancestor of the right-hand pane can be provisional.
+            // Input controls remain ineligible even when the file list is starting.
+            IntPtr picker = Native.SingleVisibleChild(dialog, PickerContainerClass, point);
+            return picker != IntPtr.Zero && (hit == picker || hit == dialog || Native.IsChild(hit, picker));
+        }
+
+        internal static void WarmPickerDialog(IntPtr dialog)
+        {
+            if (Native.ClassName(dialog) != CommonDialogClass) return;
+            IntPtr view = Native.SingleVisibleChild(dialog, "SHELLDLL_DefView", null);
+            if (view != IntPtr.Zero && PickerViewAncestor(view, dialog) == view)
+                PreviewPreparation.WarmPicker(new PreviewTarget { Foreground = dialog, ShellView = view, CommonPicker = true });
+        }
+
+        internal static PreviewTarget CapturePickerAtPoint(IntPtr dialog, IntPtr foregroundAtDown)
+        {
+            Point point;
+            return Native.GetPhysicalCursorPos(out point) ? CommonPickerSurfaceAt(point, dialog, foregroundAtDown) : null;
+        }
+
+        internal static PreviewTarget CommonPickerSurfaceAt(Point point, IntPtr dialog, IntPtr foregroundAtDown)
+        {
+            if (Native.GetForegroundWindow() != dialog || !Native.IsWindowVisible(dialog) || PreviewModifierHeld()) return null;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            return CommonPickerItemSurface(point, hit, dialog, foregroundAtDown);
+        }
+
+        private static bool PreviewModifierHeld()
+        {
+            foreach (int key in PreviewModifiers)
+                if (Native.GetAsyncKeyState(key) < 0) return true;
+            return false;
+        }
+
+        internal static bool PickerTemporarilyWithoutForeground(PreviewTarget target)
+        {
+            if (target == null || !target.CommonPicker || target.CoveringRetainedWindow != IntPtr.Zero ||
+                Native.GetForegroundWindow() != IntPtr.Zero || !Native.IsWindowVisible(target.Foreground)) return false;
+            Point point;
+            if (target.HoverPosition != null)
+            {
+                Point? hover = target.HoverPosition();
+                if (!hover.HasValue) return false;
+                point = hover.Value;
+            }
+            else if (!Native.GetPhysicalCursorPos(out point)) return false;
+            if (Math.Abs(point.X-target.Point.X) > 4 || Math.Abs(point.Y-target.Point.Y) > 4) return false;
+            var pending = CommonPickerItemSurface(point, Native.WindowFromPhysicalPoint(point),
+                target.Foreground, target.ForegroundAtDown);
+            return pending != null && pending.ShellView == target.ShellView;
+        }
+
+        internal static PreviewTarget CaptureBehindRetainedPreview(Point point, IntPtr coveringWindow, IntPtr foregroundAtDown)
+        {
+            if (coveringWindow == IntPtr.Zero || PreviewModifierHeld()) return null;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            IntPtr root = Native.GetAncestor(hit, 2);
+            if (root == coveringWindow)
+            {
+                root = Native.TopLevelBelowAt(coveringWindow, point);
+                hit = Native.DescendantAt(root, point);
+            }
+            string type = Native.ClassName(root);
+            bool desktop = type == "WorkerW" || type == "Progman";
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (foreground != IntPtr.Zero && foreground != foregroundAtDown && foreground != coveringWindow &&
+                foreground != root && !(desktop && IsDesktopWindow(foreground))) return null;
+            PreviewTarget target = desktop ? DesktopItemSurface(point, hit, root, foregroundAtDown) :
+                type == "CabinetWClass" || type == "ExploreWClass" ? ExplorerItemSurface(point, hit, root, foregroundAtDown) : null;
+            if (type == CommonDialogClass && (foreground == root || foreground == coveringWindow))
+                target = CommonPickerItemSurface(point, hit, root, foregroundAtDown);
+            if (target == null && (type == "CabinetWClass" || type == "ExploreWClass"))
+            {
+                IntPtr view = Native.VisibleExplorerViewAt(root, point);
+                if (view != IntPtr.Zero)
+                    target = new PreviewTarget { Foreground = root, ForegroundAtDown = foregroundAtDown, Hit = view,
+                        ShellView = view, ExplorerFromPointer = true, Point = point };
+            }
+            if (target != null) target.CoveringRetainedWindow = coveringWindow;
+            return target;
+        }
+
+        internal static PreviewSession OpenHover(Point point, Func<Point?> currentPosition, Action<string> status,
+            Action onOpening, Action beforeOpening = null, IntPtr coveringRetainedWindow = default(IntPtr),
+            IntPtr retainedPickerDialog = default(IntPtr))
+        {
+            if (currentPosition == null) throw new ArgumentNullException("currentPosition");
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            IntPtr root = Native.GetAncestor(hit, 2);
+            IntPtr foreground = Native.GetForegroundWindow();
+            string cls = Native.ClassName(root);
+            PreviewTarget target;
+            if (coveringRetainedWindow != IntPtr.Zero && root == coveringRetainedWindow)
+            {
+                if (!PeekImageWindow.RetainedWindowCovers(coveringRetainedWindow, point)) return null;
+                target = CaptureBehindRetainedPreview(point, coveringRetainedWindow, foreground);
+            }
+            else if (cls == CommonDialogClass)
+                target = CommonPickerItemSurface(point, hit, root, foreground);
+            else if (cls == "CabinetWClass" || cls == "ExploreWClass")
+                target = ExplorerItemSurface(point, hit, root, IntPtr.Zero);
+            else target = DesktopItemSurface(point, hit, root, IntPtr.Zero);
+            if (target == null) return null;
+            if (target.CommonPicker)
+            {
+                // A retained preview may own focus while the pen moves to a new
+                // row in its originating dialog. Other background dialogs remain inactive.
+                target.HoverPickerRetainedWindow = retainedPickerDialog == target.Foreground ? coveringRetainedWindow : IntPtr.Zero;
+                if (!PickerHoverForegroundMatches(target, foreground) || PreviewModifierHeld()) return null;
+            }
+            target.HoverPosition = currentPosition;
+            return PreviewSession.Resolve(target, null, null, status, onOpening, beforeOpening);
+        }
+
+        private static bool PickerHoverForegroundMatches(PreviewTarget target, IntPtr foreground)
+        {
+            return Native.IsWindowVisible(target.Foreground) && (foreground == target.Foreground ||
+                (foreground != IntPtr.Zero && foreground == target.HoverPickerRetainedWindow && Native.IsWindowVisible(foreground)));
+        }
+
+        internal static bool HoverSurfaceContains(PreviewTarget target, Point point)
+        {
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (target.CommonPicker && (!PickerHoverForegroundMatches(target, foreground) || PreviewModifierHeld())) return false;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            IntPtr root = Native.GetAncestor(hit, 2);
+            if (root != IntPtr.Zero && (root == target.CoveringRetainedWindow || root == target.HoverPickerRetainedWindow))
+            {
+                var covered = CaptureBehindRetainedPreview(point, root, foreground);
+                return covered != null && covered.Foreground == target.Foreground && covered.CommonPicker == target.CommonPicker &&
+                    (target.Desktop ? covered.Hit == target.Hit : covered.ShellView == target.ShellView);
+            }
+            if (root != target.Foreground) return false;
+            if (target.CommonPicker)
+            {
+                var picker = CommonPickerItemSurface(point, hit, root, foreground);
+                return picker != null && picker.ShellView == target.ShellView;
+            }
+            if (target.Desktop) return hit == target.Hit;
+            return target.ShellView != IntPtr.Zero && Native.IsWindowVisible(target.ShellView) &&
+                (hit == target.ShellView || Native.IsChild(target.ShellView, hit));
+        }
+
+        internal static bool CanShareExplorer(PreviewTarget source, PreviewTarget foreground)
+        {
+            return source != null && source.ExplorerFromPointer && source.ExplorerItemSelected &&
+                foreground != null && foreground.Foreground == source.Foreground && !foreground.Desktop &&
+                source.ShellView != IntPtr.Zero &&
+                (source.ShellView == foreground.Hit || Native.IsChild(source.ShellView,foreground.Hit)) &&
+                Math.Abs(source.Point.X-foreground.Point.X) <= 4 && Math.Abs(source.Point.Y-foreground.Point.Y) <= 4;
+        }
+
+        internal static PreviewTarget Capture()
+        {
+            IntPtr foreground = Native.GetForegroundWindow();
+            string cls = Native.ClassName(foreground);
+            bool desktop = cls == "Progman" || cls == "WorkerW";
+            if (!desktop && cls != "CabinetWClass" && cls != "ExploreWClass") return null;
+            foreach (int key in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+                if (Native.GetAsyncKeyState(key) < 0) return null;
+            Point point;
+            if (!Native.GetPhysicalCursorPos(out point)) return null;
+            IntPtr hit = Native.WindowFromPhysicalPoint(point);
+            IntPtr root = Native.GetAncestor(hit, 2);
+            string rootClass = Native.ClassName(root);
+            if (root != foreground && !(desktop && (rootClass == "WorkerW" || rootClass == "Progman"))) return null;
+            return new PreviewTarget { Foreground = foreground, Hit = hit, Point = point, Desktop = desktop };
+        }
+
+        internal static string PeekPath()
+        {
+            // A tray started with administrator privileges must not launch
+            // optional preview executables from a per-user installation.
+#if SURFACE_PEN_PEEK
+            bool machineInstallOnly = false;
+#else
+            bool machineInstallOnly = LoginStartup.IsAdministrator;
+#endif
+            var folders = machineInstallOnly ? new[] { Environment.SpecialFolder.ProgramFiles } :
+                new[] { Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ProgramFiles };
+            foreach (var folder in folders)
+            {
+                string root = Path.Combine(Environment.GetFolderPath(folder), "PowerToys");
+                foreach (string dir in new[] { Path.Combine(root, "WinUI3Apps"), root })
+                {
+                    string path = Path.Combine(dir, "PowerToys.Peek.UI.exe");
+                    if (File.Exists(path)) return path;
+                }
+            }
+            if (machineInstallOnly) return null;
+            lock (CustomPeekPathLock)
+            {
+                if (hasCustomPeekPathResult && unchecked((uint)(Environment.TickCount - customPeekPathCheckedAt)) < 3000)
+                    return customPeekPath;
+                customPeekPath = FindCustomPeekPath();
+                customPeekPathCheckedAt = Environment.TickCount;
+                hasCustomPeekPathResult = true;
+                return customPeekPath;
+            }
+        }
+
+        private static string FindCustomPeekPath()
+        {
+            Process[] processes = Process.GetProcessesByName("PowerToys");
+            try
+            {
+                foreach (Process p in processes)
+                {
+                    try
+                    {
+                        string path = Path.Combine(Path.GetDirectoryName(p.MainModule.FileName), "WinUI3Apps", "PowerToys.Peek.UI.exe");
+                        if (File.Exists(path)) return path;
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (InvalidOperationException) { }
+                }
+                return null;
+            }
+            finally { foreach (Process p in processes) p.Dispose(); }
+        }
+
+        internal static PreviewPreparation Prepare(PreviewTarget target)
+        {
+            return target == null ? null : new PreviewPreparation(target,true);
+        }
+
+        internal static PreviewSession TryOpen(PreviewTarget target, Action<string> status, Action onOpening)
+        {
+            return TryOpen(target,null,status,onOpening);
+        }
+
+        internal static PreviewSession TryOpen(PreviewTarget target, PreviewPreparation prepared, Action<string> status,
+            Action onOpening, Action beforeOpening = null)
+        {
+            if (target == null) return null;
+            return PreviewSession.Resolve(target, prepared, target.CommonPicker ? null : PeekPath(), status, onOpening, beforeOpening);
+        }
+
+        internal static PreviewSession OpenFileForTest(string absolutePath, string peekExe, Action<string> status)
+        {
+            bool directory;
+            if (!ShellSelection.TryGetItemKind(absolutePath,out directory)) throw new FileNotFoundException("预览项目不存在", absolutePath);
+            return PreviewSession.OpenKnownFile(absolutePath, peekExe, status);
+        }
+
+        // Windows consumes pairs of trailing backslashes before the closing quote
+        // in an argv entry. Drive roots and share roots must survive verbatim.
+        internal static string QuoteItemPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) throw new ArgumentException("需要有效的预览路径。", "path");
+            foreach (char c in path)
+                if (c == '"' || c < ' ') throw new ArgumentException("预览路径包含无效字符。", "path");
+            int trailing = 0;
+            for (int i = path.Length-1; i >= 0 && path[i] == '\\'; i--) trailing++;
+            return "\"" + path + new string('\\',trailing) + "\"";
+        }
+    }
+}

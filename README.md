@@ -1,0 +1,78 @@
+# MPP Hover Preview
+
+在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.8.2，程序文件名为 `SurfacePenPeek.exe`。
+
+## 使用
+
+1. 在构建后运行 `release\SurfacePenPeek.exe`。使用便携 ZIP 时，完整解压后运行 `SurfacePenPeek.exe`，并保留同目录下的 `tools\7-Zip`。升级前先从托盘退出旧版。
+2. 将笔尖停在资源管理器、桌面或系统文件对话框右侧列表的文件、文件夹上。默认停留 450 毫秒后打开预览，可调为 150–2,000 毫秒。
+3. 在「自动收起预览」里分别选择笔抬出屏幕感应范围、笔尖接触屏幕和笔尖移出原文件或图标时是否收起。三个条件默认勾选。取消某项会保留窗口，随后仍会响应其他已勾选的条件。
+4. 保留窗口后，可点预览右上角关闭，也可以从托盘菜单选「收起预览」。悬停在另一个可预览项目上，即使它被内置预览盖住，确认新项目后也会打开新预览并同时收起旧窗口。点按预览按钮或滚动条可以继续操作当前预览。无法确认新项目时，现有预览仍可继续查看。
+5. 「保留的预览失去焦点时收起」默认关闭。开启后，保留预览期间切到另一个窗口或再次点击预览窗外，都会收起预览。
+
+「触感反馈」可分别调整弹出和收起的力度，两项默认都是 85%。各自的「试振」使用该项的力度。0% 表示该项静音，总开关控制两项。配对笔的蓝牙 HID 支持发送 0–100% 的强度；使用 Windows 备用接口时，如果设备仅支持固定力度，面板会显示提示。
+
+关闭设置窗口后，程序在通知区域继续工作。双击托盘图标可重新打开设置，右键菜单可暂停悬停或退出。更改自动保存到 `%LOCALAPPDATA%\SurfacePenPeek\settings.txt`，已有的悬停时间和触感开关设置会继续使用。
+
+在设置勾选「登录 Windows 后自动启动」，当前用户下次登录时会直接进入托盘。此选项默认关闭。请先把 EXE 放在准备长期使用的目录。如果自启动记录指向旧位置，取消勾选后重新勾选会更新路径。升级时用旧版托盘菜单退出程序，再运行新版。新版托盘图标提示带版本号，设置面板也可用「退出程序」完全退出。
+
+## 系统文件对话框
+
+在标准 Windows「打开文件」「另存为」和「选择文件夹」对话框中，笔尖悬停可预览右侧列表中尚未选中的现有文件或文件夹。悬停期间保留原选中项和对话框焦点。左侧导航、地址栏、文件名输入框和确认按钮继续用于本身的操作。
+
+进入桌面、下载、文档、图片、音乐、视频或 OneDrive 账户根目录时，系统定位会通过 Windows Shell 核对路径，也支持已重定向到 OneDrive 的用户目录。个性化 OneDrive 名称可结合可见项目的云状态和修改日期核对。重名、搜索结果及虚拟位置等无法唯一确认路径的项目会跳过。对话框刚打开时，程序会短暂等待右侧列表准备好。
+
+## 文档和文件读取状态
+
+把笔尖停在 `.vsdx` 文件上，可预览图纸、页名、可识别的形状、连接线、文字和内嵌图片。保留预览窗口后可翻页。读取和绘制由程序完成，目标电脑无需安装 Visio。复杂形状、主题或背景页可能只显示一部分。
+
+遇到读取问题时，预览会在同一窗口内显示「需要密码」「文件损坏」或「无法读取」，并在可用时保留文件详情和缩略图。只有读取器明确提示密码或文件结构提供了损坏证据时，才显示具体原因。需要密码时只显示提示；能直接读取的压缩包目录仍可预览。
+
+在 OneDrive 等使用 Windows 按需文件机制的同步目录内，仅在线的文件会显示「文件仅存在于云端」，部分内容在本地的文件会显示「文件内容尚未完整下载」。两种情况都只显示类型图标和已知文件属性；预览不会请求下载正文、生成缩略图或调用 PowerToys Peek。完整保存在本地的同步文件可以打开内容预览。
+
+大型 Word、Excel 文件仍可预览正文节选或首个可见工作表的前 60 行、12 列。Excel 读到上限时会保留已解析的单元格，尚未读到的共享字符串显示为省略号。PowerPoint 可显示第一张可见幻灯片的静态画面和该页演讲者备注。含复杂对象、EMF 或 WMF 的幻灯片可能使用已有缩略图或首页文字。
+
+## 手动切换到 PowerToys Peek
+
+悬停先打开内置预览。检测到 PowerToys Peek 后，资源管理器或桌面中保留的普通文件或文件夹预览可以用「用 PowerToys Peek 预览」手动切换。点击后会将当前项目的路径交给 Peek。系统文件对话框、回收站以及已显示读取状态的项目使用内置预览。PowerToys 在 Windows 10 上要求 2004（内部版本 19041）或更新版本。 [Peek 命令行说明](https://learn.microsoft.com/en-us/windows/powertoys/peek#use-peek-from-the-command-line) · [PowerToys 系统要求](https://learn.microsoft.com/en-us/windows/powertoys/install#system-requirements)
+
+## 设备兼容性
+
+当前构建面向 Windows 11 和 Windows 10 22H2 的 x64 设备。Surface 和其他品牌的 MPP 设备都可以试用。程序要求驱动通过 Windows Raw Input 在后台提供内置笔 HID 报告（用法页 `0x0D`，用法 `0x02`），包含感应范围、笔尖接触状态和可映射到屏幕的 X/Y 坐标。即使系统能显示悬停光标，也请运行下方的「兼容性检查」确认后台报告。其他笔协议的设备可以用同样的方法核对。 [Windows 笔 HID 规范](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/required-hid-top-level-collections) · [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)
+
+无触感笔也可以使用悬停预览。触感反馈需要 Windows 11 和可用的笔触感接口，配对的 Surface Slim Pen 2 还可通过蓝牙 HID 触发振动。如果面板识别不到坐标或持续等待笔报告，请核对该机型的笔驱动。旧设备缺少抬笔事件时会使用无报告超时。 [Windows 笔触感说明](https://learn.microsoft.com/en-us/windows/apps/design/input/pen-haptics)
+
+## 兼容性检查
+
+从设置打开「兼容性检查」。让资源管理器处于前台，把笔尖离屏悬停并移动一下，再返回看结果。「已验证后台笔悬停」表示本次实际收到了可定位到屏幕的后台悬停报告。「已识别内置笔，等待报告」只表示 Windows 枚举到了内置数字化仪。
+
+系统 `tar.exe` 和找到的 `7z.exe` 会各做一次启动测试。程序优先识别 EXE 旁边 `tools\7-Zip` 内配套的 `7z.exe` 和 `7z.dll`。包内组件缺失时，会查找 Windows 标准安装目录中的 7-Zip。将鼠标停在检查结果上可查看实际检测到的路径。PowerToys Peek 只查找实际会调用的可执行文件，打开预览时再验证。点「刷新组件」可以重新检查。
+
+- 7z、RAR 目录优先用 7-Zip，以保留 Unicode 文件名。未找到 7-Zip 时会尝试系统 `tar.exe`。TAR 等格式优先用系统 tar，读取失败时可尝试 7-Zip。可用工具都无法列目录时，预览会显示对应的文件读取状态和详情。ZIP 目录由程序直接读取。
+- 没找到 PowerToys Peek 时，保留窗口省略手动切换按钮。已经找到但实际打开失败时，保留内置预览并提供重试。
+
+## 首次验证
+
+- 在资源管理器里把笔悬停在尚未选中的文件上，确认弹出的是该文件。再逐项切换三个条件并测试收起或保留。也可在桌面重复测试。
+- 分别用笔点击弹出和收起行的「试振」，可用不同力度对照。蓝牙触感需要 Slim Pen 2 已配对且处于唤醒状态。面板显示的是发送结果，实际振动以手感为准。
+- 如果面板长时间显示正在等待笔报告，或一直显示等待屏幕坐标映射，可记录面板的状态。若设备没有报告离开事件，程序会在尚未观测到可靠离开信号时，用 3 秒无报告作为收起的后备条件。
+
+## 构建
+
+在 Windows x64 上安装包含 `Windows.winmd` 的 Windows 11 SDK，在仓库根目录运行以下命令。脚本使用系统的 .NET Framework x64 C# 编译器，生成 `release\SurfacePenPeek.exe` 并执行自动检查。
+
+```powershell
+.\build.ps1 -Tests
+```
+
+共用预览源码随仓库放在 `shared-preview`，源于 TrackpadForceClick 的预览模块，并包含针对悬停和文件对话框的适配。 [TrackpadForceClick](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows)
+
+## 生成便携包
+
+在 `tools\7-Zip` 放入 7-Zip 26.06 x64 的 `7z.exe`、`7z.dll`、原始 `License.txt`、完整 GNU LGPL 2.1 文本（保存为 `LGPL-2.1.txt`）和对应源码归档 `7z2606-src.7z`。运行 `.\package.ps1 -Tests`，ZIP 会生成在 `release`。也可通过 `-SevenZipDirectory` 指定这些文件所在的目录。 [7-Zip 26.06](https://github.com/ip7z/7zip/releases/tag/26.06) · [GNU LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+
+## 许可证
+
+项目源码采用 MIT 许可证。 [LICENSE](LICENSE) · [第三方声明](THIRD-PARTY-NOTICES.txt)
+
+触感实现参考了微软的开发文档和 Slim Pen Tool。 [Slim Pen 2 触感开发说明](https://learn.microsoft.com/en-us/surface/surface-slim-pen2-haptics-dev-notes) · [HID 笔触感规范](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/haptic-pen-implementation-guide) · [Slim Pen Tool](https://github.com/stephenlwaldron/windows-slim-pen-2-tool)
