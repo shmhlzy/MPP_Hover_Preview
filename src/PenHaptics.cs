@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Windows.Devices.Haptics;
 using Windows.Devices.Input;
@@ -22,15 +24,20 @@ namespace SurfacePenPeek
         private const int MaxPending = 4;
         private const int MaxPulseAgeMs = 650;
         private const int BluetoothRetrySeconds = 8;
+        private const int BoundBluetoothRetrySeconds = 45;
+        private const int BluetoothWriteTimeoutMs = 350;
         private static readonly long MaxPulseAge = Stopwatch.Frequency * MaxPulseAgeMs / 1000;
         private static readonly bool HapticContractAvailable = HasHapticContract();
 
         private readonly object gate = new object();
         private readonly Queue<PulseRequest> pending = new Queue<PulseRequest>();
         private bool enabled, disposed;
+        private bool findingBluetooth;
         private int generation;
+        private long retryBluetoothAt;
         private Thread worker;
         private PointerHaptics pointer;
+        private PenConnection readyBluetooth;
         private string status;
 
         internal bool IsAvailable { get { return HapticContractAvailable; } }
@@ -47,9 +54,10 @@ namespace SurfacePenPeek
                     enabled = value;
                     generation++;
                     pending.Clear();
-                    pointer = null;
+                    CloseConnection(ref readyBluetooth);
+                    retryBluetoothAt = 0;
                     status = "等待首次触感请求";
-                    Monitor.Pulse(gate);
+                    Monitor.PulseAll(gate);
                 }
             }
         }
@@ -63,8 +71,15 @@ namespace SurfacePenPeek
             }
         }
 
-        // Call with a current PT_PEN pointer ID from the settings window's own message.
-        internal bool TryBind(uint pointerId)
+        internal void ObservePointerMessage(int message, IntPtr parameter)
+        {
+            if ((message != 0x0249 && message != 0x0246) || !IsAvailable || !Enabled) return; // WM_POINTERENTER / WM_POINTERDOWN
+            uint pointerId = (uint)parameter.ToInt64() & 0xffff;
+            uint type;
+            if (GetPointerType(pointerId, out type) && type == 3) TryBind(pointerId); // PT_PEN
+        }
+
+        private bool TryBind(uint pointerId)
         {
             if (!IsAvailable || pointerId == 0) return false;
             int current;
@@ -113,10 +128,15 @@ namespace SurfacePenPeek
 
         internal void Pulse(bool opening, int intensityPercent, bool retryConnection = false)
         {
-            if (!IsAvailable || intensityPercent <= 0) return;
+            if (!IsAvailable) return;
             lock (gate)
             {
                 if (!enabled || disposed) return;
+                if (intensityPercent <= 0)
+                {
+                    if (retryConnection) status = (opening ? "弹出" : "收起") + "力度为 0%，已静音";
+                    return;
+                }
                 if (pending.Count == MaxPending) pending.Dequeue();
                 pending.Enqueue(new PulseRequest {
                     Opening = opening,
@@ -138,7 +158,6 @@ namespace SurfacePenPeek
         {
             PenConnection bluetooth = null;
             int connectionGeneration = -1;
-            long retryBluetoothAt = 0;
             try
             {
                 while (true)
@@ -165,44 +184,105 @@ namespace SurfacePenPeek
                         {
                             CloseConnection(ref bluetooth);
                             connectionGeneration = request.Generation;
-                            retryBluetoothAt = 0;
                         }
-                        // Background HID writes are independent of the foreground Explorer window.
-                        if (bluetooth == null && (request.RetryConnection || Stopwatch.GetTimestamp() >= retryBluetoothAt))
+                        if (bluetooth == null) bluetooth = GetBluetooth(request, bound == null);
+                        int remaining = RemainingMs(request);
+                        if (remaining == 0)
                         {
-                            retryBluetoothAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * BluetoothRetrySeconds;
-                            bluetooth = PenConnection.Find();
+                            if (bound == null) SetStatus(request, "等待蓝牙笔触感设备，请确认笔已配对并唤醒");
+                            continue;
                         }
                         if (!IsCurrent(request)) continue;
+                        string unsuccessful = "未识别到可用的笔触感，请确认笔支持触感并已配对、唤醒";
+                        string action = request.Opening ? "弹出" : "收起";
                         if (bluetooth != null)
                         {
                             int error;
-                            if (bluetooth.Send(request.Opening, request.Intensity, out error))
+                            if (bluetooth.Send(request.Opening, request.Intensity,
+                                Math.Min(BluetoothWriteTimeoutMs, remaining), out error))
                             {
-                                SetStatus(request, "已发送笔的" + (request.Opening ? "弹出" : "收起") + "触感（蓝牙）");
+                                SetStatus(request, "已发送笔的" + action + "触感（蓝牙）");
                                 continue;
                             }
                             CloseConnection(ref bluetooth);
-                            retryBluetoothAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * BluetoothRetrySeconds;
-                            SetStatus(request, "笔触感发送失败，Windows 错误码 " + error);
+                            lock (gate)
+                                if (generation == request.Generation)
+                                    retryBluetoothAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * BluetoothRetrySeconds;
+                            unsuccessful = "蓝牙笔触感发送失败，错误码 " + error;
                         }
-                        else SetStatus(request, "未识别到可用的笔触感，请确认笔支持触感并已配对、唤醒");
-
                         if (bound != null && IsCurrent(request))
                         {
                             bool adjustable = bound.Play(request.Opening, request.Intensity);
-                            SetStatus(request, "已向 Windows 发送笔的" + (request.Opening ? "弹出" : "收起") +
+                            SetStatus(request, "已向 Windows 发送笔的" + action +
                                 (adjustable ? "触感" : "触感（设备使用固定强度）"));
                         }
+                        else SetStatus(request, unsuccessful);
                     }
                     catch (Exception error)
                     {
                         CloseConnection(ref bluetooth);
+                        lock (gate)
+                            if (ReferenceEquals(pointer, bound)) pointer = null;
                         SetStatus(request, "笔触感调用失败，错误码 0x" + error.HResult.ToString("X8"));
                     }
                 }
             }
             finally { CloseConnection(ref bluetooth); }
+        }
+
+        private PenConnection GetBluetooth(PulseRequest request, bool wait)
+        {
+            lock (gate)
+            {
+                if (!IsCurrent(request)) return null;
+                long now = Stopwatch.GetTimestamp();
+                if (readyBluetooth == null && !findingBluetooth && (request.RetryConnection || now >= retryBluetoothAt))
+                {
+                    findingBluetooth = true;
+                    int interval = wait ? BluetoothRetrySeconds : BoundBluetoothRetrySeconds;
+                    retryBluetoothAt = now + Stopwatch.Frequency * interval;
+                    ThreadPool.QueueUserWorkItem(delegate { FindBluetooth(request.Generation); });
+                }
+
+                // Windows feedback can play while the synchronous HID discovery runs.
+                while (wait && findingBluetooth && readyBluetooth == null && IsCurrent(request))
+                {
+                    int remaining = RemainingMs(request);
+                    if (remaining == 0) break;
+                    Monitor.Wait(gate, remaining);
+                }
+                if (!IsCurrent(request)) return null;
+                PenConnection found = readyBluetooth;
+                readyBluetooth = null;
+                return found;
+            }
+        }
+
+        private void FindBluetooth(int forGeneration)
+        {
+            PenConnection found = null;
+            try { found = PenConnection.Find(); }
+            catch (Exception error) { Debug.WriteLine(error); }
+            finally
+            {
+                lock (gate)
+                {
+                    findingBluetooth = false;
+                    if (enabled && !disposed && generation == forGeneration)
+                    {
+                        readyBluetooth = found;
+                        found = null;
+                    }
+                    Monitor.PulseAll(gate);
+                }
+                CloseConnection(ref found);
+            }
+        }
+
+        private static int RemainingMs(PulseRequest request)
+        {
+            long remaining = MaxPulseAge - (Stopwatch.GetTimestamp() - request.At);
+            return remaining <= 0 ? 0 : (int)(remaining * 1000 / Stopwatch.Frequency);
         }
 
         private bool IsCurrent(PulseRequest request)
@@ -226,7 +306,8 @@ namespace SurfacePenPeek
                 enabled = false;
                 pending.Clear();
                 pointer = null;
-                Monitor.Pulse(gate);
+                CloseConnection(ref readyBluetooth);
+                Monitor.PulseAll(gate);
             }
         }
 
@@ -287,7 +368,10 @@ namespace SurfacePenPeek
             });
         }
 
-        private sealed class PenConnection : IDisposable
+        [DllImport("user32.dll")]
+        private static extern bool GetPointerType(uint pointer, out uint type);
+
+        internal sealed class PenConnection : IDisposable
         {
             private const ushort MicrosoftVendor = 0x045E;
             private const ushort SlimPen2Product = 0x0C0F;
@@ -299,15 +383,16 @@ namespace SurfacePenPeek
             private const uint BufferTooSmall = 0x1A;
             private const uint PresentInterfaces = 0;
             private const uint ConfigSuccess = 0;
+            private const uint Overlapped = 0x40000000;
             private static readonly DevicePropertyKey InstanceId = new DevicePropertyKey("78c34fc8-104a-4aca-9ea4-524d52996e57", 256);
             private static readonly DevicePropertyKey IsConnected = new DevicePropertyKey("83da6326-97a6-4088-9453-a1923f573b29", 15);
 
-            private readonly SafeFileHandle handle;
+            private readonly FileStream output;
             private readonly byte opening, closing;
 
-            private PenConnection(SafeFileHandle handle, byte opening, byte closing)
+            private PenConnection(FileStream output, byte opening, byte closing)
             {
-                this.handle = handle;
+                this.output = output;
                 this.opening = opening;
                 this.closing = closing;
             }
@@ -324,11 +409,13 @@ namespace SurfacePenPeek
                     using (var metadata = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                         if (metadata.IsInvalid || !TryReadCapabilities(metadata, out capabilities)) continue;
                     if (!IsBluetoothPenPath(path)) continue;
-                    var device = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
                     byte start, end;
-                    if (!device.IsInvalid && TryReadWaveforms(device, capabilities.FeatureLength, out start, out end))
-                        return new PenConnection(device, start, end);
-                    device.Dispose();
+                    using (var device = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                        if (device.IsInvalid || !TryReadWaveforms(device, capabilities.FeatureLength, out start, out end)) continue;
+                    var writer = CreateFileW(path, 0xC0000000, 3, IntPtr.Zero, 3, Overlapped, IntPtr.Zero);
+                    if (writer.IsInvalid) { writer.Dispose(); continue; }
+                    try { return new PenConnection(new FileStream(writer, FileAccess.Write, 1, true), start, end); }
+                    catch { writer.Dispose(); throw; }
                 }
                 return null;
             }
@@ -397,13 +484,18 @@ namespace SurfacePenPeek
             private static bool TryReadWaveforms(SafeFileHandle device, int featureLength, out byte opening, out byte closing)
             {
                 opening = closing = 0;
-                const int tableStart = 5;
-                int slots = (featureLength - tableStart) / 4;
-                if (slots <= 0 || slots > 253) return false;
+                if (featureLength < 9 || featureLength > 1020) return false;
                 var table = new byte[featureLength];
                 table[0] = WaveformReport;
-                if (!HidD_GetFeature(device, table, table.Length)) return false;
+                return HidD_GetFeature(device, table, table.Length) && TryParseWaveforms(table, out opening, out closing);
+            }
 
+            internal static bool TryParseWaveforms(byte[] table, out byte opening, out byte closing)
+            {
+                opening = closing = 0;
+                const int tableStart = 5;
+                if (table == null || table.Length < 9 || table.Length > 1020) return false;
+                int slots = (table.Length - tableStart) / 4;
                 byte hover = 0, press = 0, release = 0, click = 0;
                 for (int index = 0; index < slots; index++)
                 {
@@ -422,16 +514,28 @@ namespace SurfacePenPeek
                 return opening != 0 && closing != 0;
             }
 
-            internal bool Send(bool show, byte intensity, out int error)
+            internal bool Send(bool show, byte intensity, int timeoutMs, out int error)
             {
                 var report = new byte[] { TriggerReport, 1, intensity, show ? opening : closing, 0, 0, 0 };
-                uint written;
-                bool sent = WriteFile(handle, report, (uint)report.Length, out written, IntPtr.Zero);
-                error = sent ? (written == report.Length ? 0 : 29) : Marshal.GetLastWin32Error();
-                return error == 0;
+                try
+                {
+                    using (var cancellation = new CancellationTokenSource())
+                    {
+                        // No managed write buffering. The framework owns the native buffer until completion.
+                        Task write = output.WriteAsync(report, 0, report.Length, cancellation.Token);
+                        if (write.Wait(timeoutMs)) { error = 0; return true; }
+                        write.ContinueWith(failed => Debug.WriteLine(failed.Exception), CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                        cancellation.Cancel();
+                        error = 1460; // ERROR_TIMEOUT
+                        return false;
+                    }
+                }
+                catch (AggregateException failure) { error = failure.GetBaseException().HResult; return false; }
+                catch (IOException failure) { error = failure.HResult; return false; }
             }
 
-            public void Dispose() { handle.Dispose(); }
+            public void Dispose() { output.Dispose(); }
 
             [StructLayout(LayoutKind.Sequential)]
             private struct DevicePropertyKey
@@ -482,8 +586,6 @@ namespace SurfacePenPeek
             private static extern uint CM_Get_DevNode_PropertyW(uint node, ref DevicePropertyKey key, out uint type, [Out] byte[] value, ref uint size, uint flags);
             [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
             private static extern SafeFileHandle CreateFileW(string path, uint access, uint sharing, IntPtr security, uint mode, uint flags, IntPtr template);
-            [DllImport("kernel32.dll", SetLastError = true)]
-            private static extern bool WriteFile(SafeFileHandle file, byte[] bytes, uint length, out uint written, IntPtr overlapped);
         }
     }
 }

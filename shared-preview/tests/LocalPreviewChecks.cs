@@ -102,6 +102,8 @@ namespace TrackpadForceClick
             Directory.CreateDirectory(root);
             string document = Path.Combine(root, "large.docx");
             string workbook = Path.Combine(root, "large.xlsx");
+            string lateDocument = Path.Combine(root, "late.docx");
+            string lateWorkbook = Path.Combine(root, "late.xlsx");
             try
             {
                 WriteLargeOffice(document, workbook);
@@ -114,12 +116,21 @@ namespace TrackpadForceClick
                     "Excel renders the first 60 rows when the worksheet exceeds the byte budget");
                 Check(excel.Table[0].SequenceEqual(new[] { "先读到的值", "…", "行内值" }),
                     "The shared strings budget preserves resolved and inline cells when a later index is beyond the budget");
-                return 3;
+                WriteLateOffice(lateDocument, lateWorkbook);
+                word = LocalPreviewContent.ReadOffice(lateDocument, CancellationToken.None);
+                excel = LocalPreviewContent.ReadOffice(lateWorkbook, CancellationToken.None);
+                Check(word.Kind == LocalPreviewKind.Office && word.Text == "文档正文超出预览读取上限。",
+                    "Word shows the limit when the first paragraph is beyond the preview prefix");
+                Check(excel.Kind == LocalPreviewKind.Office && excel.Table == null && excel.Text == word.Text,
+                    "Excel shows the limit when the first row is beyond the preview prefix");
+                return 5;
             }
             finally
             {
                 File.Delete(document);
                 File.Delete(workbook);
+                File.Delete(lateDocument);
+                File.Delete(lateWorkbook);
                 Directory.Delete(root);
             }
         }
@@ -702,6 +713,30 @@ namespace TrackpadForceClick
                 }
             }, "<Override PartName='/xl/worksheets/sheet1.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'/>" +
                "<Override PartName='/xl/sharedStrings.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'/>");
+        }
+
+        private static void WriteLateOffice(string document, string workbook)
+        {
+            const string wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            const string sheetNamespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            string padding = "<!--" + new string('x', 16384) + "-->";
+            WritePackage(document, "word/document.xml", "wordprocessingml.document.main", zip => {
+                using (var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+                {
+                    writer.Write("<w:document xmlns:w='" + wordNamespace + "'><w:body>");
+                    for (int i = 0; i < 520; i++) writer.Write(padding);
+                    writer.Write("<w:p><w:r><w:t>Late paragraph</w:t></w:r></w:p></w:body></w:document>");
+                }
+            });
+            WritePackage(workbook, "xl/workbook.xml", "spreadsheetml.sheet.main", zip => {
+                WritePart(zip, "xl/workbook.xml", "<workbook xmlns='" + sheetNamespace + "'/>");
+                using (var writer = new StreamWriter(zip.CreateEntry("xl/worksheets/sheet1.xml").Open()))
+                {
+                    writer.Write("<worksheet xmlns='" + sheetNamespace + "'>");
+                    for (int i = 0; i < 520; i++) writer.Write(padding);
+                    writer.Write("<sheetData><row><c t='inlineStr'><is><t>Late cell</t></is></c></row></sheetData></worksheet>");
+                }
+            });
         }
 
         private static void WritePackage(string file, string main, string type, string[] parts)

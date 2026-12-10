@@ -300,6 +300,7 @@ namespace TrackpadForceClick
             // A tray started with administrator privileges must not launch
             // optional preview executables from a per-user installation.
 #if SURFACE_PEN_PEEK
+            if (!SurfacePenPeek.PreviewToolPolicy.CanLaunchThirdParty) return null;
             bool machineInstallOnly = false;
 #else
             bool machineInstallOnly = LoginStartup.IsAdministrator;

@@ -119,6 +119,7 @@ namespace TrackpadForceClick
         }
         internal int SelectionAttempts { get; private set; }
         internal bool IsClosed { get { return closed; } }
+        internal event Action Closed;
         internal bool AwaitingRetainedPresentation { get; private set; }
         private bool pendingRetainedFocusLoss;
         internal IntPtr RetainedLocalWindowHandle
@@ -1453,6 +1454,9 @@ namespace TrackpadForceClick
             if (pickerWindowHook != IntPtr.Zero) { Native.UnhookWinEvent(pickerWindowHook); pickerWindowHook = IntPtr.Zero; }
             pickerWindowHandler = null;
             CloseNative();
+            var notifyClosed = Closed;
+            Closed = null;
+            if (notifyClosed != null) notifyClosed();
         }
 
         private void CloseNative()

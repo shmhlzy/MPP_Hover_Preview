@@ -220,6 +220,7 @@ namespace SurfacePenPeek
             {
                 case ComponentState.Verified: value.Text = "可用（启动测试通过）"; break;
                 case ComponentState.Found: value.Text = "已找到（打开时验证）"; break;
+                case ComponentState.Restricted: value.Text = "管理员模式下停用"; break;
                 case ComponentState.Failed: value.Text = string.IsNullOrEmpty(component.Path) ? "检查失败" : "已找到，启动测试失败"; break;
                 default: value.Text = "未找到"; break;
             }

@@ -12,8 +12,8 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: AssemblyTitle("Surface Pen Peek")]
 [assembly: AssemblyProduct("Surface Pen Peek")]
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("0.8.2.0")]
-[assembly: AssemblyFileVersion("0.8.2.0")]
+[assembly: AssemblyVersion("0.8.3.0")]
+[assembly: AssemblyFileVersion("0.8.3.0")]
 
 namespace SurfacePenPeek
 {
@@ -56,7 +56,7 @@ namespace SurfacePenPeek
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     }
 
-    internal sealed class SettingsPanel : Form
+    internal sealed class SettingsPanel : Form, IMessageFilter
     {
         private readonly uint showMessage;
         private readonly HoverSettings settings;
@@ -113,6 +113,7 @@ namespace SurfacePenPeek
             // A hidden top-level HWND receives the single-instance reveal message.
             if (!IsHandleCreated) CreateHandle();
             StartInput();
+            if (haptics.IsAvailable) Application.AddMessageFilter(this);
             if (tray == null) tray = new TrayIcon(trayMenu, Reveal);
             if (!trayOnly) Show();
         }
@@ -263,7 +264,6 @@ namespace SurfacePenPeek
             var test = new PenHapticButton(haptics) { Text = "试振", AccessibleName = "试振" + caption, AutoSize = true };
             test.Click += delegate
             {
-                if (value.Value == 0) { previewStatus.Text = caption + "为 0%，已静音"; return; }
                 haptics.Pulse(opening, (int)value.Value, true);
                 UpdateHapticStatus();
             };
@@ -289,7 +289,7 @@ namespace SurfacePenPeek
 
         private void StartInput()
         {
-            try { input = new PenInput(OnPen, message => inputStatus.Text = "笔输入  " + message); }
+            try { input = new PenInput(OnPen, message => inputStatus.Text = "笔输入  " + message, () => ResetHover(false)); }
             catch (System.ComponentModel.Win32Exception e) { inputStatus.Text = "笔输入初始化失败。错误码 " + e.NativeErrorCode; }
         }
 
@@ -385,7 +385,7 @@ namespace SurfacePenPeek
             lastSample = sample;
             position = sample.CanHover && closedByPen.IsEmpty && (shown == null || inside != true || mayPreviewBehind)
                 ? (Point?)sample.Position : null;
-            if (dwell.Track(position, clock.ElapsedMilliseconds)) CancelPending();
+            if (dwell.Track(position, clock.ElapsedMilliseconds, pending != null)) CancelPending();
             if (pending != null && position.HasValue) pending.Position.Move(position.Value);
             if (dwell.IsWaiting && !hoverTimer.Enabled) Preview.WarmPickerDialog(Native.GetForegroundWindow());
             hoverTimer.Enabled = dwell.IsWaiting;
@@ -416,7 +416,7 @@ namespace SurfacePenPeek
                 if (pending != request) return;
                 pending = null;
                 // When opening succeeds, the shared renderer has already started the old card's shrink animation.
-                CloseShown();
+                CloseShown(false);
                 shown = request;
                 retained = false;
                 closeTracker.Begin(lastSample);
@@ -425,10 +425,27 @@ namespace SurfacePenPeek
             }, coveringRetainedWindow: covering, retainedPickerDialog: retainedPicker);
             if (request.Session == null)
             {
-                CancelPending();
+                PendingClosed(request);
                 if (shown == null) previewStatus.Text = "等待悬停于文件或文件夹";
             }
-            else if (!request.Session.IsClosed && pending == request && shown == null) previewStatus.Text = "正在定位悬停项目";
+            else if (pending == request)
+            {
+                if (request.Session.IsClosed) PendingClosed(request);
+                else
+                {
+                    request.Session.Closed += () => PendingClosed(request);
+                    if (shown == null) previewStatus.Text = "正在定位悬停项目";
+                }
+            }
+        }
+
+        private void PendingClosed(HoverRequest request)
+        {
+            if (pending != request) return;
+            pending = null;
+            request.Position.End();
+            dwell.Track(position, clock.ElapsedMilliseconds);
+            hoverTimer.Enabled = dwell.IsWaiting;
         }
 
         private void RetainShown(CloseTrigger events, PenSample sample)
@@ -459,13 +476,14 @@ namespace SurfacePenPeek
             EndRequest(request);
         }
 
-        private void CloseShown()
+        private void CloseShown(bool notify = true)
         {
             var request = shown;
             if (request == null) return;
             shown = null;
             retained = false;
             EndRequest(request);
+            if (!notify) return;
             previewStatus.Text = "预览已收起";
             if (!exiting) haptics.Pulse(false, settings.ClosingStrength);
         }
@@ -477,7 +495,7 @@ namespace SurfacePenPeek
             if (request.Session != null) request.Session.Close();
         }
 
-        private void ResetHover()
+        private void ResetHover(bool notify = true)
         {
             hoverTimer.Stop();
             dwell.Reset();
@@ -485,7 +503,8 @@ namespace SurfacePenPeek
             position = null;
             closedByPen = System.Windows.Rect.Empty;
             CancelPending();
-            CloseShown();
+            CloseShown(notify);
+            if (!notify) previewStatus.Text = pause.Checked ? "已暂停悬停预览" : "等待笔尖悬停";
         }
 
         private sealed class HoverRequest
@@ -531,8 +550,13 @@ namespace SurfacePenPeek
         protected override void WndProc(ref Message message)
         {
             if (showMessage != 0 && (uint)message.Msg == showMessage) { Reveal(); return; }
-            if (message.Msg == 0x007E) ResetHover(); // WM_DISPLAYCHANGE
             base.WndProc(ref message);
+        }
+
+        bool IMessageFilter.PreFilterMessage(ref Message message)
+        {
+            haptics.ObservePointerMessage(message.Msg, message.WParam);
+            return false;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs eventArgs)
@@ -558,6 +582,7 @@ namespace SurfacePenPeek
             {
                 disposed = true;
                 exiting = true;
+                Application.RemoveMessageFilter(this);
                 ResetHover();
                 if (compatibility != null) compatibility.Dispose();
                 if (input != null) input.Dispose();
@@ -579,8 +604,7 @@ namespace SurfacePenPeek
 
         protected override void WndProc(ref Message message)
         {
-            if (Enabled && (message.Msg == 0x0249 || message.Msg == 0x0246)) // WM_POINTERENTER / WM_POINTERDOWN
-                haptics.TryBind((uint)message.WParam.ToInt64() & 0xffff);
+            if (Enabled) haptics.ObservePointerMessage(message.Msg, message.WParam);
             base.WndProc(ref message);
         }
     }

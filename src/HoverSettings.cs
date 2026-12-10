@@ -29,11 +29,12 @@ namespace SurfacePenPeek
             {
                 string[] entry = line.Split(new[] { '=' }, 2);
                 if (entry.Length != 2) continue;
+                string key = entry[0].Trim(), value = entry[1].Trim();
                 int number;
                 bool enabled;
-                if (int.TryParse(entry[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out number))
+                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number))
                 {
-                    switch (entry[0])
+                    switch (key)
                     {
                         case "HoverDelayMs": settings.Delay = Math.Max(MinimumDelay, Math.Min(MaximumDelay, number)); break;
                         case "OpeningStrength": settings.OpeningStrength = ClampStrength(number); break;
@@ -43,8 +44,8 @@ namespace SurfacePenPeek
                             break;
                     }
                 }
-                if (entry[0] == "Haptics" && bool.TryParse(entry[1], out enabled)) settings.Haptics = enabled;
-                if (entry[0] == "CloseRetainedOnFocusLoss" && bool.TryParse(entry[1], out enabled))
+                if (key == "Haptics" && bool.TryParse(value, out enabled)) settings.Haptics = enabled;
+                if (key == "CloseRetainedOnFocusLoss" && bool.TryParse(value, out enabled))
                     settings.CloseRetainedOnFocusLoss = enabled;
             }
             return settings;

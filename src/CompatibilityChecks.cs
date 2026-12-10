@@ -9,7 +9,7 @@ using TrackpadForceClick;
 
 namespace SurfacePenPeek
 {
-    internal enum ComponentState { Missing, Found, Verified, Failed }
+    internal enum ComponentState { Missing, Found, Verified, Failed, Restricted }
 
     internal sealed class ComponentCheck
     {
@@ -46,6 +46,11 @@ namespace SurfacePenPeek
         internal static CompatibilityReport Run(CancellationToken token)
         {
             var tar = Check(LocalPreviewSevenZip.SystemTarPath, "--version", token);
+            if (!PreviewToolPolicy.CanLaunchThirdParty)
+            {
+                var restricted = new ComponentCheck(ComponentState.Restricted, detail: "请以普通权限运行以使用第三方预览组件");
+                return new CompatibilityReport(tar, restricted, restricted);
+            }
             var sevenZip = Check(LocalPreviewSevenZip.SevenZipPath, "i", token);
             var peek = Check(Preview.PeekPath, null, token);
             token.ThrowIfCancellationRequested();

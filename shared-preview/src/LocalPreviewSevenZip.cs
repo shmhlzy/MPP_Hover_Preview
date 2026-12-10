@@ -59,15 +59,20 @@ namespace TrackpadForceClick
 
         internal static string SevenZipPath()
         {
+#if SURFACE_PEN_PEEK
+            if (!SurfacePenPeek.PreviewToolPolicy.CanLaunchThirdParty) return null;
+#endif
             string executable = BundledSevenZipPath();
 #if SURFACE_PEN_PEEK
-            if (executable != null) return executable;
+            if (executable != null && SurfacePenPeek.PreviewToolPolicy.VerifyBundledSevenZip(Path.GetDirectoryName(executable)))
+                return executable;
             foreach (var location in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
             {
                 string directory = Environment.GetFolderPath(location);
                 if (string.IsNullOrEmpty(directory)) continue;
-                string path = Path.Combine(directory, "7-Zip", "7z.exe");
-                if (File.Exists(path)) return path;
+                string installation = Path.Combine(directory, "7-Zip");
+                string path = Path.Combine(installation, "7z.exe");
+                if (File.Exists(path) && File.Exists(Path.Combine(installation, "7z.dll"))) return path;
             }
             return null;
 #else
@@ -91,11 +96,9 @@ namespace TrackpadForceClick
             // The technical listing preserves names outside the Windows ANSI code page.
             bool prefersSevenZip = extension.Equals(".7z", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".rar", StringComparison.OrdinalIgnoreCase);
-            string sevenZip = prefersSevenZip ? SevenZipPath() : null;
             string tar = SystemTarPath();
-            Func<bool> viaSevenZip = () => ReadWithSevenZip(path, entries, token,
-                prefersSevenZip ? sevenZip : SevenZipPath());
-            if (tar == null) complete = viaSevenZip();
+            string sevenZip = prefersSevenZip || tar == null ? SevenZipPath() : null;
+            if (tar == null) complete = ReadWithSevenZip(path, entries, token, sevenZip);
             else
             {
                 Func<bool> viaTar = delegate {
@@ -103,7 +106,13 @@ namespace TrackpadForceClick
                     return RunListing(tar, "-tvf " + Preview.QuoteItemPath(path) + " --numeric-owner",
                         Encoding.GetEncoding((int)GetACP()), path, false, token, line => AddTarEntry(line, entries));
                 };
-                complete = sevenZip != null ? ReadWithFallback(viaSevenZip, viaTar) : ReadWithFallback(viaTar, viaSevenZip);
+                if (sevenZip != null)
+                    complete = ReadWithFallback(() => ReadWithSevenZip(path, entries, token, sevenZip), () => viaTar());
+                else if (prefersSevenZip) complete = viaTar();
+                else complete = ReadWithFallback(viaTar, delegate {
+                    var fallback = SevenZipPath();
+                    return fallback == null ? (bool?)null : ReadWithSevenZip(path, entries, token, fallback);
+                });
             }
 
             foreach (Entry entry in entries)
@@ -116,13 +125,17 @@ namespace TrackpadForceClick
             return complete;
         }
 
-        private static bool ReadWithFallback(Func<bool> primary, Func<bool> fallback)
+        internal static bool ReadWithFallback(Func<bool> primary, Func<bool?> fallback)
         {
             try { return primary(); }
-            catch (LocalPreviewReadException) { throw; }
-            catch (IOException) { return fallback(); }
-            catch (InvalidDataException) { return fallback(); }
-            catch (Win32Exception) { return fallback(); }
+            catch (Exception error)
+            {
+                if (error is LocalPreviewReadException ||
+                    !(error is IOException || error is InvalidDataException || error is Win32Exception)) throw;
+                bool? result = fallback();
+                if (!result.HasValue) throw;
+                return result.Value;
+            }
         }
 
         private static bool HasEncryptedRar4Headers(string path)
@@ -284,7 +297,7 @@ namespace TrackpadForceClick
                 RedirectStandardError = true,
                 StandardOutputEncoding = encoding
             };
-            if (sevenZip) startup.WorkingDirectory = Path.GetDirectoryName(executable);
+            startup.WorkingDirectory = Path.GetDirectoryName(executable);
             startup.EnvironmentVariables.Remove("TAR_READER_OPTIONS");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var process = Process.Start(startup))

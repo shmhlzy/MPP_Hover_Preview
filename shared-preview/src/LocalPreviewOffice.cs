@@ -56,14 +56,15 @@ namespace TrackpadForceClick
                 {
                     var relationships = ReadMetadata(archive, "_rels/.rels", token);
                     string main = FindTarget(relationships, string.Empty, null, "officeDocument");
+                    bool truncated;
                     switch (family)
                     {
                         case OfficeFormat.Word:
-                            content.Text = ReadWordParagraphs(archive, main ?? "word/document.xml", token);
+                            content.Text = ReadWordParagraphs(archive, main ?? "word/document.xml", token, out truncated);
                             content.Summary = "Word · 正文节选";
                             break;
                         case OfficeFormat.Excel:
-                            ReadWorkbook(content, archive, main ?? "xl/workbook.xml", token);
+                            truncated = ReadWorkbook(content, archive, main ?? "xl/workbook.xml", token);
                             break;
                         default:
                             throw new InvalidDataException("无法识别 Office 文件类型。");
@@ -72,6 +73,7 @@ namespace TrackpadForceClick
                     {
                         content.PageImage = ReadThumbnail(archive, relationships, token);
                         if (content.PageImage != null) content.Summary = family + " · 文档缩略图";
+                        if (truncated) content.Text = "文档正文超出预览读取上限。";
                     }
                 }
             }
@@ -79,7 +81,7 @@ namespace TrackpadForceClick
             return content;
         }
 
-        private static void ReadWorkbook(LocalPreviewContent content, ZipArchive archive, string workbook, CancellationToken token)
+        private static bool ReadWorkbook(LocalPreviewContent content, ZipArchive archive, string workbook, CancellationToken token)
         {
             XmlDocument book = ReadMetadata(archive, workbook, token);
             XmlDocument links = ReadMetadata(archive, RelationshipsPath(workbook), token);
@@ -101,18 +103,21 @@ namespace TrackpadForceClick
             if (sheet == null && links == null) sheet = "xl/worksheets/sheet1.xml";
             content.Summary = "Excel · " + (string.IsNullOrEmpty(name) ? "首张工作表" : name) +
                 " · 最多 60 行、12 列";
-            if (sheet == null) return;
+            if (sheet == null) return false;
             string strings = FindTarget(links, workbook, null, "sharedStrings") ?? "xl/sharedStrings.xml";
-            content.Table = ReadWorksheet(archive, sheet, strings, token);
+            bool truncated;
+            content.Table = ReadWorksheet(archive, sheet, strings, token, out truncated);
+            return truncated;
         }
 
-        private static string ReadWordParagraphs(ZipArchive archive, string path, CancellationToken token)
+        private static string ReadWordParagraphs(ZipArchive archive, string path, CancellationToken token, out bool truncated)
         {
+            truncated = false;
             ZipArchiveEntry entry = path == null ? null : archive.GetEntry(path);
             if (entry == null) return null;
             var text = new StringBuilder();
             int lines = 0;
-            ReadPrefix(entry, token, reader => {
+            truncated = ReadPrefix(entry, token, reader => {
                 while (text.Length < TextLength && lines < TextLines && reader.Read())
                 {
                     token.ThrowIfCancellationRequested();
@@ -141,14 +146,15 @@ namespace TrackpadForceClick
             internal int SharedIndex = -1;
         }
 
-        private static string[][] ReadWorksheet(ZipArchive archive, string path, string stringsPath, CancellationToken token)
+        private static string[][] ReadWorksheet(ZipArchive archive, string path, string stringsPath, CancellationToken token, out bool truncated)
         {
+            truncated = false;
             ZipArchiveEntry sheet = archive.GetEntry(path);
             if (sheet == null) return null;
             int columns = 0;
             var rows = new List<Cell[]>();
             var shared = new HashSet<int>();
-            ReadPrefix(sheet, token, reader => {
+            truncated = ReadPrefix(sheet, token, reader => {
                 while (rows.Count < SheetRows && reader.Read())
                 {
                     token.ThrowIfCancellationRequested();
@@ -282,7 +288,7 @@ namespace TrackpadForceClick
             }
         }
 
-        private static void ReadPrefix(ZipArchiveEntry entry, CancellationToken token, Action<XmlReader> read)
+        private static bool ReadPrefix(ZipArchiveEntry entry, CancellationToken token, Action<XmlReader> read)
         {
             token.ThrowIfCancellationRequested();
             var budget = new PreviewPartBudget(BodyLimit);
@@ -294,6 +300,7 @@ namespace TrackpadForceClick
             }
             catch (InvalidDataException) { if (!budget.LimitExceeded) throw; }
             catch (XmlException) { if (!budget.LimitExceeded) throw; }
+            return budget.LimitExceeded;
         }
 
         private static XmlDocument ReadMetadata(ZipArchive archive, string part, CancellationToken token)

@@ -20,17 +20,38 @@ $sevenZipInputs = foreach ($name in $sevenZipFiles) {
     $file.FullName
 }
 
-$stage = Join-Path $PSScriptRoot ('obj\' + [IO.Path]::GetRandomFileName())
 $release = Join-Path $PSScriptRoot 'release'
-$sevenZipStage = Join-Path $stage 'tools\7-Zip'
-$null = New-Item -ItemType Directory -Force -Path $sevenZipStage,$release
-Copy-Item -LiteralPath $sevenZipInputs -Destination $sevenZipStage
-
-& (Join-Path $PSScriptRoot 'build.ps1') -OutputDirectory $stage -Tests:$Tests | Out-Host
-foreach ($name in @('README.md','LICENSE','THIRD-PARTY-NOTICES.txt')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
+$stageBase = New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot 'obj')
+if ($stageBase.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "The package staging directory '$($stageBase.FullName)' must be a real directory."
 }
-$version = [version](Get-Item -LiteralPath (Join-Path $stage 'SurfacePenPeek.exe')).VersionInfo.FileVersion
-$output = Join-Path $release "SurfacePenPeek-$($version.ToString(3))-Windows-x64.zip"
-Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stage).FullName -DestinationPath $output -Force
-Write-Output $output
+$stageRoot = $stageBase.FullName
+$stage = (New-Item -ItemType Directory -Path (Join-Path $stageRoot ([IO.Path]::GetRandomFileName()))).FullName
+try {
+    $sevenZipStage = Join-Path $stage 'tools\7-Zip'
+    $null = New-Item -ItemType Directory -Force -Path $sevenZipStage,$release
+    Copy-Item -LiteralPath $sevenZipInputs -Destination $sevenZipStage
+    $hashFile = Join-Path $PSScriptRoot 'assets\7zip-26.06.sha256'
+    foreach ($line in (Get-Content -LiteralPath $hashFile)) {
+        $hash, $name = $line -split '  ', 2
+        $actual = (Get-FileHash -LiteralPath (Join-Path $sevenZipStage $name) -Algorithm SHA256).Hash
+        if ($actual -ne $hash) { throw "7-Zip SHA-256 validation failed for '$name'." }
+    }
+
+    & (Join-Path $PSScriptRoot 'build.ps1') -OutputDirectory $stage -Tests:$Tests | Out-Host
+    foreach ($name in @('README.md','LICENSE','THIRD-PARTY-NOTICES.txt')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
+    }
+    $version = [version](Get-Item -LiteralPath (Join-Path $stage 'SurfacePenPeek.exe')).VersionInfo.FileVersion
+    $output = Join-Path $release "SurfacePenPeek-$($version.ToString(3))-Windows-x64.zip"
+    $temporaryZip = Join-Path $stage 'portable.zip'
+    Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stage).FullName -DestinationPath $temporaryZip
+    Move-Item -LiteralPath $temporaryZip -Destination $output -Force
+    Write-Output $output
+} finally {
+    $directory = Get-Item -LiteralPath $stage -ErrorAction SilentlyContinue
+    if ($directory -and $directory.Parent.FullName -eq $stageRoot -and
+        -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $directory.FullName -Recurse -Force
+    }
+}

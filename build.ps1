@@ -35,7 +35,8 @@ $sources += @($previewFiles | ForEach-Object { Join-Path $preview "src\$_" })
 $icon = Join-Path $PSScriptRoot 'assets\SurfacePenPeek.ico'
 $compilerArgs = @('/nologo','/codepage:65001','/platform:x64','/define:SURFACE_PEN_PEEK','/optimize+','/warn:4','/warnaserror+',
     ('/win32manifest:' + (Join-Path $PSScriptRoot 'src\app.manifest')), ('/r:' + $windowsMetadata),
-    ('/resource:' + $icon + ',SurfacePenPeek.App.ico'))
+    ('/resource:' + $icon + ',SurfacePenPeek.App.ico'),
+    ('/resource:' + (Join-Path $PSScriptRoot 'assets\7zip-26.06.sha256') + ',SurfacePenPeek.7zip.sha256'))
 foreach ($assembly in @('System.Windows.Forms','System.Drawing','System.Core','System.Xml','Microsoft.CSharp',
     'System.IO.Compression','System.Xaml','System.Runtime','System.Runtime.WindowsRuntime')) {
     $compilerArgs += "/r:$assembly.dll"

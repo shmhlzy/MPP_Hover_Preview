@@ -14,9 +14,9 @@ namespace SurfacePenPeek
         private const string ValueName = "SurfacePenPeek";
         private const int MaximumCommandLength = 260;
 
-        internal static StartupState Read(string executablePath)
+        internal static StartupState Read(string executablePath, string key = RunKey)
         {
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, false))
+            using (var run = Registry.CurrentUser.OpenSubKey(key, false))
             {
                 if (run == null) return StartupState.Disabled;
                 var value = run.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
@@ -36,11 +36,11 @@ namespace SurfacePenPeek
             }
         }
 
-        internal static void Write(string executablePath, bool enabled)
+        internal static void Write(string executablePath, bool enabled, string key = RunKey)
         {
             if (!enabled)
             {
-                using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                using (var run = Registry.CurrentUser.OpenSubKey(key, true))
                     if (run != null) run.DeleteValue(ValueName, false);
                 return;
             }
@@ -48,7 +48,7 @@ namespace SurfacePenPeek
             string command = BuildCommand(executablePath);
             if (command.Length > MaximumCommandLength)
                 throw new ArgumentException("程序路径过长，请将程序移至较短的路径后再启用登录启动。", "executablePath");
-            using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
+            using (var run = Registry.CurrentUser.CreateSubKey(key))
             {
                 if (run == null) throw new IOException("无法打开当前用户的登录启动注册表项。");
                 run.SetValue(ValueName, command, RegistryValueKind.String);

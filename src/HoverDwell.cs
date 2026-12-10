@@ -1,17 +1,24 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 
 namespace SurfacePenPeek
 {
     internal sealed class HoverDwell
     {
-        private const int Jitter = 10;
+        private const int JitterDip = 10;
+        private readonly Func<Point, int> getDpi;
         private int delay;
+        private int anchorTolerance;
         private Point anchor;
         private long startedAt;
         private bool tracking, triggered;
 
-        internal HoverDwell(int delay) { this.delay = delay; }
+        internal HoverDwell(int delay, Func<Point, int> getDpi = null)
+        {
+            this.delay = delay;
+            this.getDpi = getDpi ?? MonitorDpi;
+        }
 
         internal void SetDelay(int value)
         {
@@ -27,7 +34,7 @@ namespace SurfacePenPeek
         internal bool IsWaiting { get { return tracking && !triggered; } }
 
         // True indicates that a previous request lost its target and must be closed.
-        internal bool Track(Point? position, long now)
+        internal bool Track(Point? position, long now, bool resolving = false)
         {
             if (!position.HasValue)
             {
@@ -37,11 +44,14 @@ namespace SurfacePenPeek
             }
 
             Point point = position.Value;
-            if (tracking && NearAnchor(point)) return false;
+            int tolerance = resolving && triggered ? anchorTolerance + anchorTolerance / 2 : anchorTolerance;
+            if (tracking && NearAnchor(point, tolerance)) return false;
             bool changed = triggered;
             Reset();
             tracking = true;
             anchor = point;
+            int dpi = getDpi(point);
+            anchorTolerance = (int)Math.Round(JitterDip * (dpi > 0 ? dpi : 96) / 96.0);
             startedAt = now;
             return changed;
         }
@@ -53,11 +63,20 @@ namespace SurfacePenPeek
             return true;
         }
 
-        private bool NearAnchor(Point point)
+        private bool NearAnchor(Point point, int tolerance)
         {
-            return System.Math.Abs((long)point.X - anchor.X) <= Jitter &&
-                System.Math.Abs((long)point.Y - anchor.Y) <= Jitter;
+            return Math.Abs((long)point.X - anchor.X) <= tolerance && Math.Abs((long)point.Y - anchor.Y) <= tolerance;
         }
+
+        private static int MonitorDpi(Point point)
+        {
+            var monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
+            uint dpi, vertical;
+            return monitor != IntPtr.Zero && GetDpiForMonitor(monitor, 0, out dpi, out vertical) == 0 ? (int)dpi : 96;
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
+        [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
     }
 
     [Flags]

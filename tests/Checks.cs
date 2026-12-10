@@ -3,12 +3,14 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Forms;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Microsoft.Win32;
 using TrackpadForceClick;
 using DependencyObject = System.Windows.DependencyObject;
 using PreviewButton = System.Windows.Controls.Button;
@@ -26,14 +28,30 @@ namespace SurfacePenPeek
         {
             try
             {
+                if (args.Length == 1 && args[0] == "--startup-registry")
+                {
+                    CheckStartupRegistration();
+                    Console.WriteLine("SurfacePenPeek startup: {0} checks passed.", passed);
+                    return 0;
+                }
+                if (args.Length == 2 && args[0] == "--verify-bundled-sevenzip")
+                {
+                    Expect(PreviewToolPolicy.VerifyBundledSevenZip(args[1]), "bundled 7-Zip matches the executable's embedded digests");
+                    Console.WriteLine("SurfacePenPeek bundled 7-Zip verified.");
+                    return 0;
+                }
                 CheckDwell();
+                CheckPenInput();
+                CheckHapticWaveforms();
                 CheckCloseTriggers();
                 CheckCancellation();
                 CheckSettings();
                 CheckCompatibilityStates();
+                CheckArchiveFallback();
                 CheckCloudAvailability();
                 passed += CommonPickerSelectionChecks.Run();
                 passed += PreviewLimitChecks.Run();
+                passed += LocalPreviewChecks.Run();
                 passed += LocalPreviewChecks.RunLargeOffice();
                 CheckVisioIntegration(args.Length == 2 && args[0] == "--hover-visio-smoke" ? Path.GetFullPath(args[1]) : null);
                 if (args.Length == 1 && args[0] == "--hover-cloud-smoke") CheckCloudHover();
@@ -47,7 +65,7 @@ namespace SurfacePenPeek
 
         private static void CheckDwell()
         {
-            var dwell = new HoverDwell(HoverSettings.DefaultDelay);
+            var dwell = new HoverDwell(HoverSettings.DefaultDelay, point => 96);
             var one = new Point(-420, 180);
             var nearby = new Point(-417, 184);
             var two = new Point(-300, 200);
@@ -67,6 +85,71 @@ namespace SurfacePenPeek
             dwell.SetDelay(800);
             dwell.Track(one, 12000);
             Expect(!dwell.TryTrigger(12799) && dwell.TryTrigger(12800), "custom threshold applies");
+
+            var scaled = new HoverDwell(450, point => 192);
+            scaled.Track(one, 0);
+            Expect(!scaled.Track(new Point(one.X + 18, one.Y), 250) && scaled.TryTrigger(450),
+                "200% DPI scales the initial dwell tolerance");
+            var drifting = new Point(one.X + 26, one.Y);
+            Expect(!scaled.Track(drifting, 460, true), "pending lookup tolerates small movement");
+            Expect(scaled.Track(drifting, 470) && scaled.IsWaiting,
+                "when the lookup closes a moved pen can begin a new dwell");
+            Expect(scaled.TryTrigger(920) && scaled.Track(null, 925, true), "lift always cancels a pending lookup");
+        }
+
+        private static void CheckPenInput()
+        {
+            var capability = new PenInput.Capability {
+                UsageMin = 0x30, UsageMax = 0x31, IsRange = 1, DataIndex = 10,
+                BitSize = 12, LogicalMin = -1000, LogicalMax = 1000
+            };
+            var axis = new PenInput.Axis(capability, 0x31);
+            Expect(capability.Covers(0x30) && !capability.Covers(0x32) && axis.Index == 11, "ranged HID data index");
+            Expect(axis.Normalize(0xe0c) == 0.25 && axis.Normalize(0) == 0.5 &&
+                axis.Normalize(1000) == 1 && axis.Normalize(1100) < 0, "signed 12-bit axis and out-of-range reports");
+            capability.BitSize = 32;
+            capability.LogicalMin = int.MinValue;
+            capability.LogicalMax = int.MaxValue;
+            axis = new PenInput.Axis(capability, 0x30);
+            Expect(axis.Normalize(0x80000000) == 0 && axis.Normalize(0x7fffffff) == 1, "signed 32-bit axis without overflow");
+            var display = new PenInput.Rect { Left = -200, Top = -50, Right = 0, Bottom = 50 };
+            Expect(PenInput.ToScreen(0, 0, display, PenInput.Rotation.Identity) == new Point(-200, -50) &&
+                PenInput.ToScreen(0, 0, display, PenInput.Rotation.Clockwise90) == new Point(-1, -50) &&
+                PenInput.ToScreen(0, 0, display, PenInput.Rotation.Clockwise180) == new Point(-1, 49) &&
+                PenInput.ToScreen(0, 0, display, PenInput.Rotation.Clockwise270) == new Point(-200, 49),
+                "four display rotations preserve negative monitor coordinates");
+            Expect(!PenInput.DeviceRetryDue(999, 0) && PenInput.DeviceRetryDue(1000, 0) &&
+                PenInput.DeviceRetryDue(int.MinValue + 499, int.MaxValue - 500),
+                "descriptor retries respect the delay across tick-count wrap");
+            int resets = 0;
+            using (var input = new PenInput(sample => { }, null, () => resets++))
+            {
+                int initial = resets;
+                SendMessage(input.Handle, 0x0218, new IntPtr(0xA), IntPtr.Zero); // PBT_APMPOWERSTATUSCHANGE
+                Expect(resets == initial, "power status alone leaves hover state intact");
+                SendMessage(input.Handle, 0x0218, new IntPtr(4), IntPtr.Zero); // PBT_APMSUSPEND
+                SendMessage(input.Handle, 0x0218, new IntPtr(18), IntPtr.Zero); // PBT_APMRESUMEAUTOMATIC
+                SendMessage(input.Handle, 0x02B1, new IntPtr(7), IntPtr.Zero); // WTS_SESSION_LOCK
+                Expect(resets == initial + 3, "suspend, resume and session lock reset the hover state");
+            }
+        }
+
+        private static void CheckHapticWaveforms()
+        {
+            var table = new byte[5 + 3 * 4];
+            table[0] = 0x42;
+            table[5] = table[7] = table[9] = 1;
+            table[11] = 0x03; table[12] = 0x10; // click
+            table[13] = 0x08; table[14] = 0x10; // hover
+            table[15] = 0x07; table[16] = 0x10; // release
+            byte opening, closing;
+            Expect(PenHaptics.PenConnection.TryParseWaveforms(table, out opening, out closing) &&
+                opening == 4 && closing == 5, "prefer the advertised hover and release waveforms");
+            table[7] = table[9] = 0;
+            Expect(PenHaptics.PenConnection.TryParseWaveforms(table, out opening, out closing) &&
+                opening == 3 && closing == 3, "unadvertised slots fall back to click");
+            Expect(!PenHaptics.PenConnection.TryParseWaveforms(new byte[8], out opening, out closing),
+                "incomplete waveform report is ignored");
         }
 
         private static void CheckCloseTriggers()
@@ -160,6 +243,10 @@ namespace SurfacePenPeek
                 saved = HoverSettings.Load(path);
                 Expect(saved.Delay == HoverSettings.MaximumDelay && saved.Haptics && saved.AutoClose == CloseTrigger.All &&
                     saved.OpeningStrength == 0 && saved.ClosingStrength == 100, "invalid values remain bounded");
+                File.WriteAllLines(path, new[] { " HoverDelayMs = 525 ", " Haptics = False ", " AutoClose = 1 " });
+                saved = HoverSettings.Load(path);
+                Expect(saved.Delay == 525 && !saved.Haptics && saved.AutoClose == CloseTrigger.Lift,
+                    "manual settings accept whitespace on both sides of the equals sign");
             }
             finally
             {
@@ -167,6 +254,48 @@ namespace SurfacePenPeek
                 File.Delete(path + ".new");
             }
         }
+
+        private static void CheckStartupRegistration()
+        {
+            string key = @"Software\SurfacePenPeek-Checks-" + Guid.NewGuid().ToString("N");
+            string app = typeof(Checks).Assembly.Location;
+            try
+            {
+                Expect(StartupRegistration.Read(app, key) == StartupState.Disabled, "missing startup value is disabled");
+                StartupRegistration.Write(app, true, key);
+                Expect(StartupRegistration.Read(app, key) == StartupState.Enabled, "current executable is registered with the tray argument");
+                Expect(StartupRegistration.Read(Path.ChangeExtension(app, ".old"), key) == StartupState.OtherPath,
+                    "a moved application detects the old startup path");
+                using (var fixture = Registry.CurrentUser.OpenSubKey(key, true))
+                    fixture.SetValue("SurfacePenPeek", "\"" + app + "\" --tray", RegistryValueKind.ExpandString);
+                Expect(StartupRegistration.Read(app, key) == StartupState.OtherPath, "an expandable registry command is distinct");
+                StartupRegistration.Write(app, false, key);
+                Expect(StartupRegistration.Read(app, key) == StartupState.Disabled, "startup value can be removed");
+            }
+            finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
+        }
+
+        private static void CheckArchiveFallback()
+        {
+            var primary = new IOException("archive tool failed");
+            bool preserved = false;
+            try { LocalPreviewSevenZip.ReadWithFallback(() => { throw primary; }, () => null); }
+            catch (IOException actual) { preserved = ReferenceEquals(actual, primary); }
+            Expect(preserved, "when the optional helper is unavailable, preserve the primary archive error");
+            Expect(LocalPreviewSevenZip.ReadWithFallback(() => { throw primary; }, () => true),
+                "an available archive helper can supply a listing after a tool failure");
+            if (!PreviewToolPolicy.CanLaunchThirdParty)
+            {
+                Expect(LocalPreviewSevenZip.SevenZipPath() == null && Preview.PeekPath() == null,
+                    "elevated builds omit optional third-party executables");
+                var compatibility = CompatibilityChecks.Run(CancellationToken.None);
+                Expect(compatibility.SevenZip.State == ComponentState.Restricted && compatibility.Peek.State == ComponentState.Restricted,
+                    "compatibility check follows the elevated process policy");
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
         private static void CheckCompatibilityStates()
         {

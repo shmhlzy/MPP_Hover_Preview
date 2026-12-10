@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using TrackpadForceClick;
 
 namespace SurfacePenPeek
 {
@@ -45,27 +46,34 @@ namespace SurfacePenPeek
         private const int Input = 0x00ff, InputDeviceChange = 0x00fe, DisplayChange = 0x007e;
         private const int BackgroundInput = 1;
         private const int PointerDeviceChange = 0x0238, PointerOutOfRange = 0x023a;
+        private const int PowerBroadcast = 0x0218, SessionChange = 0x02b1;
+        private const uint DesktopSwitch = 0x0020;
         private const int BufferTooSmall = 122, UnobservedRangeTimeout = 3000;
+        private const int DeviceRetryMs = 1000;
         private const int ToolWindow = 0x80, NoActivate = 0x08000000;
         private const uint IntegratedPointer = 1, ExternalPointer = 2;
         private const string NoDeviceHandle = "收到笔报告，但 Windows 未提供数字化仪标识。";
         private const string UnusableDescriptor = "已收到笔报告，但数字化仪描述符无法读取或缺少悬停字段";
         private const string LengthMismatch = "笔报告长度与数字化仪描述符不一致";
         private const string WaitingForMapping = "已收到有效笔坐标，正在等待屏幕坐标映射";
+        private const string AmbiguousMapping = "检测到多个内置笔数字化仪，Windows 暂未提供此笔的屏幕映射";
         private const string WaitingForCoordinates = "笔在感应范围内，等待有效坐标";
         private static readonly uint HeaderSize = (uint)(8 + 2 * IntPtr.Size);
         private static readonly uint RegistrationSize = (uint)Marshal.SizeOf(typeof(Registration));
 
         private readonly Action<PenSample> receive;
         private readonly Action<string> status;
-        private readonly Dictionary<IntPtr, Digitizer> devices = new Dictionary<IntPtr, Digitizer>();
+        private readonly Action reset;
+        private readonly Dictionary<IntPtr, DeviceProbe> devices = new Dictionary<IntPtr, DeviceProbe>();
+        private readonly Native.WinEvent desktopChanged;
         private readonly Timer watchdog = new Timer { Interval = 250 };
         private byte[] buffer = new byte[1024];
         private IntPtr active;
+        private IntPtr desktopHook;
         private PenSample last;
         private int lastReport;
         private bool disposed;
-        private bool registered;
+        private bool registered, sessionRegistered;
         private string lastStatus;
         private PenDigitizerAvailability digitizerAvailability;
         private bool rawPacketsSeen, hoverSeen, backgroundHoverSeen;
@@ -85,11 +93,13 @@ namespace SurfacePenPeek
             digitizerAvailability = DetectDigitizerAvailability();
         }
 
-        internal PenInput(Action<PenSample> receive, Action<string> status)
+        internal PenInput(Action<PenSample> receive, Action<string> status, Action reset = null)
         {
             if (receive == null) throw new ArgumentNullException("receive");
             this.receive = receive;
             this.status = status;
+            this.reset = reset;
+            desktopChanged = delegate { if (!disposed) ResetDevices(); };
             try
             {
                 CreateHandle(new CreateParams { Caption = "SurfacePenPeek.Input", ExStyle = ToolWindow | NoActivate });
@@ -97,6 +107,8 @@ namespace SurfacePenPeek
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 registered = true;
                 RegisterPointerDeviceNotifications(Handle, true);
+                sessionRegistered = WTSRegisterSessionNotification(Handle, 0);
+                desktopHook = Native.SetWinEventHook(DesktopSwitch, DesktopSwitch, IntPtr.Zero, desktopChanged, 0, 0, 0);
                 watchdog.Tick += OnWatchdog;
                 ReportDeviceAvailability();
             }
@@ -123,9 +135,15 @@ namespace SurfacePenPeek
                         break;
                     case DisplayChange:
                     case PointerDeviceChange:
-                        foreach (Digitizer device in devices.Values) if (device != null) device.ResetMapping();
-                        EndRange();
-                        RefreshDeviceAvailability();
+                        ResetDevices();
+                        break;
+                    case PowerBroadcast:
+                        int powerEvent = message.WParam.ToInt32();
+                        if (powerEvent == 4 || powerEvent == 7 || powerEvent == 18) ResetDevices(); // suspend, user resume, automatic resume
+                        break;
+                    case SessionChange:
+                        int sessionEvent = message.WParam.ToInt32();
+                        if (sessionEvent >= 1 && sessionEvent <= 8) ResetDevices(); // connection, logon, lock and unlock
                         break;
                     case PointerOutOfRange:
                         ObserveRangeExit(message.WParam, message.LParam);
@@ -169,13 +187,15 @@ namespace SurfacePenPeek
                 return;
             }
 
-            Digitizer digitizer;
-            if (!devices.TryGetValue(handle, out digitizer))
+            DeviceProbe probe;
+            int now = Environment.TickCount;
+            if (!devices.TryGetValue(handle, out probe) || (probe.Device == null && DeviceRetryDue(now, probe.AttemptedAt)))
             {
-                digitizer = Digitizer.Open(handle);
-                devices.Add(handle, digitizer);
-                if (digitizer == null) Report(UnusableDescriptor);
+                probe = new DeviceProbe(Digitizer.Open(handle), now);
+                devices[handle] = probe;
+                if (probe.Device == null) Report(UnusableDescriptor);
             }
+            Digitizer digitizer = probe.Device;
             if (digitizer == null)
             {
                 compatibilityDiagnostic = UnusableDescriptor;
@@ -201,7 +221,7 @@ namespace SurfacePenPeek
                         backgroundHoverSeen |= background;
                     }
                     else if (sample.InRange && !sample.InContact && !sample.ButtonOrEraser)
-                        compatibilityDiagnostic = hasRawPosition ? WaitingForMapping : WaitingForCoordinates;
+                        compatibilityDiagnostic = hasRawPosition ? MappingStatus(digitizer) : WaitingForCoordinates;
                     Accept(handle, digitizer, sample, hasRawPosition);
                 }
                 else if (parseFailed) compatibilityDiagnostic = "Windows 无法解析笔报告中的悬停字段";
@@ -225,7 +245,7 @@ namespace SurfacePenPeek
             if (sample.CanHover) Report("笔尖悬停中");
             else if (sample.InContact) Report("笔尖已接触屏幕");
             else if (sample.ButtonOrEraser) Report("收到侧键或橡皮擦输入");
-            else if (hasRawPosition) Report(WaitingForMapping);
+            else if (hasRawPosition) Report(MappingStatus(digitizer));
             else Report(WaitingForCoordinates);
 
             bool changed = active == IntPtr.Zero || last.HasPosition != sample.HasPosition ||
@@ -238,13 +258,37 @@ namespace SurfacePenPeek
 
         private void ObserveRangeExit(IntPtr first, IntPtr second)
         {
-            Digitizer device;
-            if (active == IntPtr.Zero || !devices.TryGetValue(active, out device) || device == null) return;
+            DeviceProbe probe;
+            if (active == IntPtr.Zero || !devices.TryGetValue(active, out probe) || probe.Device == null) return;
+            Digitizer device = probe.Device;
             // The message parameters are sparsely documented. Only trust a match
             // to the already identified raw or Windows pointer-device handle.
             if (!device.MatchesHandle(first) && !device.MatchesHandle(second)) return;
             device.SeenRangeExit = true;
             EndRange();
+        }
+
+        private void ResetDevices()
+        {
+            bool wasInRange = active != IntPtr.Zero;
+            active = IntPtr.Zero;
+            last = default(PenSample);
+            watchdog.Stop();
+            devices.Clear();
+            compatibilityDiagnostic = string.Empty;
+            if (reset != null) reset();
+            else if (wasInRange) receive(last);
+            if (registered) ReportDeviceAvailability();
+        }
+
+        internal static bool DeviceRetryDue(int now, int attemptedAt)
+        {
+            return unchecked((uint)(now - attemptedAt)) >= DeviceRetryMs;
+        }
+
+        private static string MappingStatus(Digitizer digitizer)
+        {
+            return digitizer.MappingAmbiguous ? AmbiguousMapping : WaitingForMapping;
         }
 
         private void OnWatchdog(object sender, EventArgs args)
@@ -329,9 +373,23 @@ namespace SurfacePenPeek
             if (disposed) return;
             disposed = true;
             watchdog.Dispose();
+            if (desktopHook != IntPtr.Zero) Native.UnhookWinEvent(desktopHook);
+            if (sessionRegistered) WTSUnRegisterSessionNotification(Handle);
             if (registered)
                 RegisterRawInputDevices(new[] { new Registration(Remove, IntPtr.Zero) }, 1, RegistrationSize);
             if (Handle != IntPtr.Zero) DestroyHandle();
+        }
+
+        private struct DeviceProbe
+        {
+            internal readonly Digitizer Device;
+            internal readonly int AttemptedAt;
+
+            internal DeviceProbe(Digitizer device, int attemptedAt)
+            {
+                Device = device;
+                AttemptedAt = attemptedAt;
+            }
         }
 
         private sealed class Digitizer
@@ -349,7 +407,7 @@ namespace SurfacePenPeek
             private bool attemptedMapping;
 
             internal int ReportLength { get { return report.Length; } }
-            internal bool SeenInRange, SeenRangeExit;
+            internal bool SeenInRange, SeenRangeExit, MappingAmbiguous;
 
             private Digitizer(IntPtr rawDevice, byte[] descriptor, int size, int maxData, Dictionary<byte, ReportLayout> layouts)
             {
@@ -457,13 +515,6 @@ namespace SurfacePenPeek
                 return true;
             }
 
-            internal void ResetMapping()
-            {
-                hasMapping = false;
-                attemptedMapping = false;
-                pointerDevice = IntPtr.Zero;
-            }
-
             internal bool MatchesHandle(IntPtr reported)
             {
                 return reported != IntPtr.Zero && (reported == rawDevice || reported == pointerDevice);
@@ -473,12 +524,14 @@ namespace SurfacePenPeek
             {
                 if (hasMapping) return true;
                 int now = Environment.TickCount;
-                if (attemptedMapping && unchecked((uint)(now - lastMappingLookup)) < 1000) return false;
+                if (attemptedMapping && !DeviceRetryDue(now, lastMappingLookup)) return false;
                 attemptedMapping = true;
                 lastMappingLookup = now;
 
                 PointerDeviceInfo info;
-                if ((!GetPointerDevice(rawDevice, out info) || info.Type != IntegratedPointer) && !GetSoleIntegratedPointer(out info))
+                MappingAmbiguous = false;
+                if ((!GetPointerDevice(rawDevice, out info) || info.Type != IntegratedPointer) &&
+                    !GetSoleIntegratedPointer(out info, out MappingAmbiguous))
                     return false;
                 pointerDevice = info.Device;
                 Rect digitizer;
@@ -489,22 +542,23 @@ namespace SurfacePenPeek
                 return hasMapping;
             }
 
-            private static bool GetSoleIntegratedPointer(out PointerDeviceInfo match)
+            private static bool GetSoleIntegratedPointer(out PointerDeviceInfo match, out bool ambiguous)
             {
                 match = default(PointerDeviceInfo);
+                ambiguous = false;
                 var pointers = ReadPointerDevices();
                 if (pointers == null) return false;
                 foreach (PointerDeviceInfo pointer in pointers)
                 {
                     if (pointer.Type != IntegratedPointer || pointer.Device == IntPtr.Zero) continue;
-                    if (match.Device != IntPtr.Zero) return false;
+                    if (match.Device != IntPtr.Zero) { ambiguous = true; return false; }
                     match = pointer;
                 }
                 return match.Device != IntPtr.Zero;
             }
         }
 
-        private static Point ToScreen(double x, double y, Rect display, Rotation rotation)
+        internal static Point ToScreen(double x, double y, Rect display, Rotation rotation)
         {
             // Raw HID coordinates follow the digitizer's natural axes. The
             // clockwise panel orientation rotates those axes into desktop space.
@@ -526,7 +580,7 @@ namespace SurfacePenPeek
             internal bool IsPen { get { return X != null && Y != null && Range >= 0 && Tip >= 0; } }
         }
 
-        private sealed class Axis
+        internal sealed class Axis
         {
             internal readonly int Index;
             private readonly int minimum, maximum, bits;
@@ -575,7 +629,7 @@ namespace SurfacePenPeek
         // The Windows SDK's HIDP_VALUE_CAPS and HIDP_BUTTON_CAPS share the
         // report identity and usage/data-index fields. Only values have axis limits.
         [StructLayout(LayoutKind.Explicit, Size = 72)]
-        private struct Capability
+        internal struct Capability
         {
             [FieldOffset(0)] public ushort Page;
             [FieldOffset(2)] public byte ReportId;
@@ -604,7 +658,7 @@ namespace SurfacePenPeek
             [FieldOffset(4)] public uint Value;
         }
 
-        private enum Rotation : uint { Identity = 1, Clockwise90, Clockwise180, Clockwise270 }
+        internal enum Rotation : uint { Identity = 1, Clockwise90, Clockwise180, Clockwise270 }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct PointerDeviceInfo
@@ -619,7 +673,7 @@ namespace SurfacePenPeek
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct Rect { public int Left, Top, Right, Bottom; }
+        internal struct Rect { public int Left, Top, Right, Bottom; }
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool RegisterRawInputDevices(Registration[] devices, uint count, uint size);
@@ -635,6 +689,10 @@ namespace SurfacePenPeek
         private static extern bool GetPointerDevices(ref uint count, [Out] PointerDeviceInfo[] devices);
         [DllImport("user32.dll")]
         private static extern bool GetPointerDeviceRects(IntPtr device, out Rect digitizer, out Rect display);
+        [DllImport("wtsapi32.dll")]
+        private static extern bool WTSRegisterSessionNotification(IntPtr window, uint flags);
+        [DllImport("wtsapi32.dll")]
+        private static extern bool WTSUnRegisterSessionNotification(IntPtr window);
         [DllImport("hid.dll")]
         private static extern int HidP_GetCaps(byte[] descriptor, out HidCaps caps);
         [DllImport("hid.dll")]
