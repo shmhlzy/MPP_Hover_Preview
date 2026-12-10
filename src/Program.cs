@@ -12,8 +12,9 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: AssemblyTitle("Surface Pen Peek")]
 [assembly: AssemblyProduct("Surface Pen Peek")]
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("0.8.3.0")]
-[assembly: AssemblyFileVersion("0.8.3.0")]
+[assembly: AssemblyVersion("0.9.0.0")]
+[assembly: AssemblyFileVersion("0.9.0.0")]
+[assembly: AssemblyInformationalVersion("0.9.0")]
 
 namespace SurfacePenPeek
 {

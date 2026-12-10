@@ -1,6 +1,6 @@
 # MPP Hover Preview
 
-在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.8.3，程序文件名为 `SurfacePenPeek.exe`。
+在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.9.0，程序文件名为 `SurfacePenPeek.exe`。 [下载 Windows x64 便携包](https://github.com/shmhlzy/MPP_Hover_Preview/releases/latest)
 
 ## 使用
 
@@ -22,6 +22,8 @@
 
 进入桌面、下载、文档、图片、音乐、视频或 OneDrive 账户根目录时，系统定位会通过 Windows Shell 核对路径，也支持已重定向到 OneDrive 的用户目录。个性化 OneDrive 名称可结合可见项目的云状态和修改日期核对。重名、搜索结果及虚拟位置等无法唯一确认路径的项目会跳过。对话框刚打开时，程序会短暂等待右侧列表准备好。
 
+资源管理器的搜索结果可能含有同名文件。悬停在已选中的结果上时，程序通过 Windows 核对笔尖命中的行与所选路径。无法确认身份的搜索结果会跳过。
+
 ## 文档和文件读取状态
 
 把笔尖停在 `.vsdx` 文件上，可预览图纸、页名、可识别的形状、连接线、文字和内嵌图片。保留预览窗口后可翻页。读取和绘制由程序完成，目标电脑无需安装 Visio。复杂形状、主题或背景页可能只显示一部分。
@@ -30,7 +32,11 @@
 
 在 OneDrive 等使用 Windows 按需文件机制的同步目录内，仅在线的文件会显示「文件仅存在于云端」，部分内容在本地的文件会显示「文件内容尚未完整下载」。两种情况都只显示类型图标和已知文件属性；预览不会请求下载正文、生成缩略图或调用 PowerToys Peek。完整保存在本地的同步文件可以打开内容预览。
 
-大型 Word、Excel 文件仍可预览正文节选或首个可见工作表的前 60 行、12 列。Excel 读到上限时会保留已解析的单元格，尚未读到的共享字符串显示为省略号。PowerPoint 可显示第一张可见幻灯片的静态画面和该页演讲者备注。含复杂对象、EMF 或 WMF 的幻灯片可能使用已有缩略图或首页文字。
+- Word 显示带段落和字体样式的首页，再在同一窗口补上表格、行内图片和页眉页脚。复杂排版或超出读取上限的正文会使用节选或显示提示。
+- Excel 显示首张可见工作表的前 60 行、12 列，保留常用数字格式、底色、边框、行高、列宽及可识别的合并单元格。保留窗口后可滚动和复制单元格。达到读取上限时会保留已解析的内容。
+- PowerPoint 显示第一张可见幻灯片和演讲者备注。复杂对象、EMF 或 WMF 可能以缩略图或首页文字呈现。
+- Office 97–2003 的 `.doc`、`.xls`、`.ppt` 和 `.pps` 支持基础排版预览。旧版 Excel 可显示已保存的公式结果。
+- RTF 显示带基础样式的首页。HTML、HTM、MHT 和 MHTML 以离线静态方式预览正文、列表、表格及可读取的图片。
 
 ## 手动切换到 PowerToys Peek
 
@@ -65,7 +71,7 @@
 .\build.ps1 -Tests
 ```
 
-共用预览源码随仓库放在 `shared-preview`，源于 TrackpadForceClick 的预览模块，并包含针对悬停和文件对话框的适配。 [TrackpadForceClick](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows)
+共用预览源码随仓库放在 `shared-preview`。0.9.0 同步了 TrackpadForceClick 2.3.0 的预览模块，并包含针对悬停和文件对话框的适配。 [TrackpadForceClick](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows)
 
 ## 生成便携包
 

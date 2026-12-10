@@ -50,11 +50,16 @@ namespace SurfacePenPeek
                 CheckArchiveFallback();
                 CheckCloudAvailability();
                 passed += CommonPickerSelectionChecks.Run();
+                passed += ExplorerIdentityChecks.Run();
                 passed += PreviewLimitChecks.Run();
                 passed += LocalPreviewChecks.Run();
                 passed += LocalPreviewChecks.RunLargeOffice();
+                passed += LocalPreviewChecks.RunFormattedOffice();
+                passed += AddedPreviewChecks.Run();
                 CheckVisioIntegration(args.Length == 2 && args[0] == "--hover-visio-smoke" ? Path.GetFullPath(args[1]) : null);
                 if (args.Length == 1 && args[0] == "--hover-cloud-smoke") CheckCloudHover();
+                if (args.Length == 1 && args[0] == "--hover-rich-document-smoke") CheckRichDocumentHover();
+                if (args.Length == 1 && args[0] == "--office-preview-smoke") LocalPreviewChecks.FormattedOfficeWindowSmoke();
                 if (args.Length == 2 && args[0] == "--panel-image") DrawPanel(args[1]);
                 if (args.Length == 2 && args[0] == "--compatibility-image") DrawCompatibility(args[1]);
                 Console.WriteLine("SurfacePenPeek: {0} checks passed.", passed);
@@ -417,6 +422,33 @@ namespace SurfacePenPeek
                 });
             }
             finally { File.Delete(damaged); }
+        }
+
+        private static void CheckRichDocumentHover()
+        {
+            string stem = Path.Combine(Path.GetTempPath(), "SurfacePenPeek-rich-" + Guid.NewGuid().ToString("N"));
+            string html = stem + ".html", rtf = stem + ".rtf";
+            try
+            {
+                File.WriteAllText(html, "<html><body><h1>Saved page</h1><p>Hover preview</p></body></html>");
+                File.WriteAllText(rtf, @"{\rtf1\ansi\fs36\b Formatted memo}");
+                foreach (string file in new[] { html, rtf })
+                {
+                    CheckRetainedHover(file, delegate(PreviewSession session, IntPtr handle, DependencyObject root)
+                    {
+                        WaitForPreview(delegate { return FindPreview<PreviewImage>(root, image =>
+                            image.Name == "RichDocumentPreviewPage" && image.IsVisible && image.Source != null) != null; },
+                            "rendered " + Path.GetExtension(file) + " hover");
+                        Expect(session.WindowHandle == handle && session.ProcessId == 0,
+                            "rich document is rendered in the original local hover window");
+                    });
+                }
+            }
+            finally
+            {
+                File.Delete(html);
+                File.Delete(rtf);
+            }
         }
 
         private static void CheckRetainedHover(string file, Action<PreviewSession, IntPtr, DependencyObject> verify)
