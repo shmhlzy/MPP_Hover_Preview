@@ -1,9 +1,16 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace TrackpadForceClick
 {
     internal static class ExplorerIdentityChecks
     {
+        private sealed class FaultingNamespace
+        {
+            public object Folder { get { return this; } }
+            public object Self { get { throw new COMException("Optional namespace path is unavailable."); } }
+        }
+
         internal static int Run()
         {
             const string oldPath = @"C:\first\same.txt";
@@ -36,6 +43,9 @@ namespace TrackpadForceClick
                 ShellSelection.ExplorerViewOrderIndex("item 1 of 5,203 29", 5203) != -1 ||
                 ShellSelection.ExplorerViewOrderIndex(string.Empty, 5) != -1)
                 throw new InvalidOperationException("An incomplete, stale, or mismatched view position must be ignored.");
+            if (ShellSelection.ExplorerFolderPath(new FaultingNamespace()) != null ||
+                ShellSelection.ExplorerFolderPath(new object()) != null)
+                throw new InvalidOperationException("A provider may omit Folder.Self without invalidating its native selection.");
             var file = ShellPreviewItem.FromShellMetadata("same",oldPath,oldPath,false);
             if (!ShellSelection.CanPreviewUnchangedRename("same",file) ||
                 ShellSelection.CanPreviewUnchangedRename("Same",file) ||
@@ -46,7 +56,7 @@ namespace TrackpadForceClick
             if (Native.IsTextFocusClass("DirectUIHWND",false) || !Native.IsTextFocusClass("DirectUIHWND",true) ||
                 !Native.IsTextFocusClass("Edit",false) || !Native.IsTextFocusClass("Windows.UI.Input.InputSite.WindowClass",false))
                 throw new InvalidOperationException("The accessibility Edit node alone must not stand in for actual text focus.");
-            return 31;
+            return 33;
         }
     }
 }

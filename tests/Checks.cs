@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -339,6 +340,24 @@ namespace SurfacePenPeek
                 "recall-on-open data is online-only");
             Expect(PreviewFileAvailability.Classify(FileAttributes.ReparsePoint, cloudTag, 0x11) == CloudAvailability.Unknown,
                 "indeterminate provider state cannot authorize content reads");
+            FileAttributes taggedDirectory = FileAttributes.Directory | FileAttributes.ReparsePoint;
+            var availableDirectory = new PreviewFileAvailability(CloudAvailability.Available, FileAttributes.Directory, 0, DateTime.MinValue, true);
+            var availableCloud = new PreviewFileAvailability(CloudAvailability.Available, taggedDirectory, 0, DateTime.MinValue, true, true);
+            var junction = new PreviewFileAvailability(CloudAvailability.Available, taggedDirectory, 0, DateTime.MinValue, true);
+            var onDemand = new PreviewFileAvailability(CloudAvailability.Incomplete, taggedDirectory | recallOnAccess, 0, DateTime.MinValue, true, true);
+            Expect(PreviewFileAvailability.CanEnumerateDirectory(availableCloud) &&
+                !PreviewFileAvailability.CanEnumerateDirectory(onDemand), "picker searches only enumerate resident cloud directories");
+            var visited = new List<string>();
+            Expect(!PickerSearchSelection.CanEnumeratePath(@"C:\Fixture\Mount\Child", path => {
+                    visited.Add(path);
+                    return path.EndsWith(@"\Mount", StringComparison.Ordinal) ? junction : availableDirectory;
+                }) && string.Join("|", visited) == @"C:\|C:\Fixture|C:\Fixture\Mount",
+                "picker searches verify ancestors before listing a directory through a junction");
+            bool exists;
+            Expect(PreviewFileAvailability.CanInspectFolderSettings(executable + "." + Guid.NewGuid().ToString("N") + ".ini", out exists) &&
+                !exists, "picker directory settings can distinguish a missing file");
+            Expect(!PreviewFileAvailability.CanInspectFolderSettings(Path.GetDirectoryName(executable), out exists) &&
+                exists, "picker directory settings only open a regular file");
 
             string unused = Path.Combine(Path.GetTempPath(), "SurfacePenPeek-" + Guid.NewGuid().ToString("N") + ".pdf");
             var modified = new DateTime(2026, 1, 2, 3, 4, 5);

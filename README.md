@@ -1,6 +1,6 @@
 # MPP Hover Preview
 
-在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.9.1，程序文件名为 `SurfacePenPeek.exe`。 [下载 Windows x64 便携包](https://github.com/shmhlzy/MPP_Hover_Preview/releases/latest)
+在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.9.2，程序文件名为 `SurfacePenPeek.exe`。 [下载 Windows x64 便携包](https://github.com/shmhlzy/MPP_Hover_Preview/releases/latest)
 
 ## 使用
 
@@ -20,7 +20,9 @@
 
 在标准 Windows「打开文件」「另存为」和「选择文件夹」对话框中，笔尖悬停可预览右侧列表中尚未选中的现有文件或文件夹。悬停期间保留原选中项和对话框焦点。左侧导航、地址栏、文件名输入框和确认按钮继续用于本身的操作。
 
-进入桌面、下载、文档、图片、音乐、视频或 OneDrive 账户根目录时，系统定位会通过 Windows Shell 核对路径，也支持已重定向到 OneDrive 的用户目录。个性化 OneDrive 名称可结合可见项目的云状态和修改日期核对。重名、搜索结果及虚拟位置等无法唯一确认路径的项目会跳过。对话框刚打开时，程序会短暂等待右侧列表准备好。
+进入桌面、下载、文档、图片、音乐、视频或 OneDrive 账户根目录时，系统定位会通过 Windows Shell 核对路径，也支持已重定向到 OneDrive 的用户目录。个性化 OneDrive 名称可结合可见项目的云状态和修改日期核对。对话框刚打开时，程序会短暂等待右侧列表准备好。
+
+文件对话框内分组和不分组的搜索结果都可悬停预览。程序优先用命中行的文件夹路径定位文件，只显示名称时会在可安全枚举的本地搜索范围内核实唯一结果。无法核实身份的同名项会跳过。
 
 资源管理器按日期、类型等属性分组时，程序用 Windows 提供的整个视图顺序核对笔尖所在行。在普通文件夹或搜索结果里，已选中和未选中的文件都可以悬停预览。选区保持原样，无法确认身份的项目会跳过。
 
@@ -37,6 +39,8 @@
 - PowerPoint 显示第一张可见幻灯片和演讲者备注。复杂对象、EMF 或 WMF 可能以缩略图或首页文字呈现。
 - Office 97–2003 的 `.doc`、`.xls`、`.ppt` 和 `.pps` 支持基础排版预览。旧版 Excel 可显示已保存的公式结果。
 - RTF 显示带基础样式的首页。HTML、HTM、MHT 和 MHTML 以离线静态方式预览正文、列表、表格及可读取的图片。
+
+网页、RTF 和 Office 格式化预览有解析与排版上限。大型文件可能只显示正文节选、已读取的单元格或简化排版。
 
 ## 手动切换到 PowerToys Peek
 
@@ -71,7 +75,7 @@
 .\build.ps1 -Tests
 ```
 
-共用预览源码随仓库放在 `shared-preview`。0.9.0 同步了 TrackpadForceClick 2.3.0 的预览模块，并包含针对悬停和文件对话框的适配。 [TrackpadForceClick](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows)
+共用预览源码随仓库放在 `shared-preview`。0.9.2 同步了 TrackpadForceClick 2.3.2 的预览模块，并包含针对悬停和文件对话框的适配。 [TrackpadForceClick](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows)
 
 ## 生成便携包
 
