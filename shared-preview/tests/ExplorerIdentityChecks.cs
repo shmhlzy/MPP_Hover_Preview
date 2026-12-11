@@ -23,6 +23,19 @@ namespace TrackpadForceClick
                 !ShellSelection.IsExplorerFileSystemFolder(@"C:\first") ||
                 !ShellSelection.IsExplorerFileSystemFolder(@"\\server\share"))
                 throw new InvalidOperationException("Virtual result rows cannot be mapped by their display index.");
+            if (ShellSelection.ExplorerViewOrderIndex("第 4 个项目(共 51 个)", 51) != 3 ||
+                ShellSelection.ExplorerViewOrderIndex("item 17 of 51", 51) != 16 ||
+                ShellSelection.ExplorerViewOrderIndex("51 Einträge, Element 17", 51) != 16 ||
+                ShellSelection.ExplorerViewOrderIndex("item 1,207 of 2,020", 2020) != 1206 ||
+                ShellSelection.ExplorerViewOrderIndex("العنصر ٣ من ٥", 5) != 2 ||
+                ShellSelection.ExplorerViewOrderIndex("第 4 项(共 7 项)，来自账户 user2026", 7) != 3)
+                throw new InvalidOperationException("ItemsView position must use the full view order across groups.");
+            if (ShellSelection.ExplorerViewOrderIndex("第 1 个项目(共 9 个)", 51) != -1 ||
+                ShellSelection.ExplorerViewOrderIndex("item 0 of 5", 5) != -1 ||
+                ShellSelection.ExplorerViewOrderIndex("item 6 of 5", 5) != -1 ||
+                ShellSelection.ExplorerViewOrderIndex("item 1 of 5,203 29", 5203) != -1 ||
+                ShellSelection.ExplorerViewOrderIndex(string.Empty, 5) != -1)
+                throw new InvalidOperationException("An incomplete, stale, or mismatched view position must be ignored.");
             var file = ShellPreviewItem.FromShellMetadata("same",oldPath,oldPath,false);
             if (!ShellSelection.CanPreviewUnchangedRename("same",file) ||
                 ShellSelection.CanPreviewUnchangedRename("Same",file) ||
@@ -33,7 +46,7 @@ namespace TrackpadForceClick
             if (Native.IsTextFocusClass("DirectUIHWND",false) || !Native.IsTextFocusClass("DirectUIHWND",true) ||
                 !Native.IsTextFocusClass("Edit",false) || !Native.IsTextFocusClass("Windows.UI.Input.InputSite.WindowClass",false))
                 throw new InvalidOperationException("The accessibility Edit node alone must not stand in for actual text focus.");
-            return 20;
+            return 31;
         }
     }
 }

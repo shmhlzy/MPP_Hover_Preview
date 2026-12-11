@@ -1,8 +1,10 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
@@ -61,6 +63,7 @@ namespace TrackpadForceClick
             request.Add(AutomationElement.BoundingRectangleProperty);
             request.Add(AutomationElement.IsOffscreenProperty);
             request.Add(AutomationElement.NameProperty);
+            request.Add(AutomationElement.ItemStatusProperty);
             request.Add(AutomationElement.ProcessIdProperty);
             request.Add(SelectionItemPattern.IsSelectedProperty);
             return request;
@@ -359,8 +362,9 @@ namespace TrackpadForceClick
                     }
                 }
 
-                // Validate row indices only in filesystem folders. Virtual
-                // results require the exact selection confirmed above.
+                if (hovering) return ReadExplorerHover(target, browser, doc, hit, out issue);
+
+                // A press can confirm a virtual result through its native selection.
                 string folderPath = ExplorerFolderPath(doc);
                 bool canMapIndex = IsExplorerFileSystemFolder(folderPath);
                 int index;
@@ -381,12 +385,6 @@ namespace TrackpadForceClick
                 if (target.CoveredSelectionFallback)
                 {
                     issue = SelectionIssue.SelectionPending; return null;
-                }
-                if (hovering)
-                {
-                    if (pointed == null || pointed.NeedsPrivatePreview(target))
-                    { issue = SelectionIssue.ProviderPending; return null; }
-                    return BindWithImageAnchor(target, pointed, row.BoundingRectangle);
                 }
                 if (inlineEditor != null)
                 {
@@ -435,6 +433,74 @@ namespace TrackpadForceClick
                 return null;
             }
             finally { Release(selected); Release(items); Release(doc); }
+        }
+
+        private static string ReadExplorerHover(PreviewTarget target, object browser, object document, AutomationElement hit,
+            out SelectionIssue issue)
+        {
+            var row = hit.Cached;
+            string status = row.ItemStatus, name = row.Name;
+            var item = ViewHitPath.FromViewOrder(browser, target, status, name);
+            if (item == null)
+            {
+                string column = NameColumn(hit) ?? name;
+                if (!string.Equals(name, column, StringComparison.OrdinalIgnoreCase))
+                    item = ViewHitPath.FromViewOrder(browser, target, status, column);
+                if (item == null)
+                {
+                    string folder = ExplorerFolderPath(document);
+                    if (IsExplorerFileSystemFolder(folder)) item = ParseExplorerItem(document, column, target, folder);
+                }
+            }
+            if (item == null) { issue = SelectionIssue.ProviderPending; return null; }
+
+            var current = RefreshCachedItem(target, hit, requireSelection: false);
+            Point? point = target.HoverPosition();
+            if (current == null || !point.HasValue || !ContainsHit(browser, target) ||
+                !Preview.HoverSurfaceContains(target, point.Value) ||
+                !current.Cached.BoundingRectangle.Contains(point.Value.X, point.Value.Y) ||
+                !string.Equals(name, current.Cached.Name, StringComparison.Ordinal) ||
+                !string.Equals(status, current.Cached.ItemStatus, StringComparison.Ordinal))
+            { issue = SelectionIssue.ItemChanged; return null; }
+
+            issue = SelectionIssue.None;
+            return BindWithImageAnchor(target, item, current.Cached.BoundingRectangle);
+        }
+
+        // ItemsView exposes a localized absolute position and total in ItemStatus.
+        // Position can precede or follow the total depending on the UI language.
+        private static readonly Regex ItemStatusNumbers = new Regex(
+            @"\p{Nd}+(?:[,\.\u0020\u00a0\u202f\u066c]\p{Nd}{3})*", RegexOptions.CultureInvariant);
+        private static readonly char[] ItemStatusSuffixSeparators = { ')', '）', ',', '，', '،' };
+
+        internal static int ExplorerViewOrderIndex(string status, uint count)
+        {
+            if (string.IsNullOrEmpty(status) || count == 0 || count > int.MaxValue) return -1;
+            var numbers = ItemStatusNumbers.Matches(status);
+            if (numbers.Count < 2) return -1;
+            if (numbers.Count > 2)
+            {
+                // Search can append an account label after the row position.
+                int end = numbers[1].Index + numbers[1].Length;
+                if (status.IndexOfAny(ItemStatusSuffixSeparators, end, numbers[2].Index - end) < 0) return -1;
+            }
+            int first = ReadStatusNumber(numbers[0].Value), second = ReadStatusNumber(numbers[1].Value);
+            if (first <= 0 || second <= 0 || first > count || second > count) return -1;
+            if (second == count) return first - 1;
+            return first == count ? second - 1 : -1;
+        }
+
+        private static int ReadStatusNumber(string value)
+        {
+            int number = 0;
+            foreach (char c in value)
+            {
+                int digit = CharUnicodeInfo.GetDecimalDigitValue(c);
+                if (digit < 0) continue;
+                if (number > (int.MaxValue - digit) / 10) return -1;
+                number = number * 10 + digit;
+            }
+            return number;
         }
 
         private static string BindWithImageAnchor(PreviewTarget target, ShellPreviewItem item, System.Windows.Rect bounds)
@@ -823,6 +889,8 @@ namespace TrackpadForceClick
 
         private static class ViewHitPath
         {
+            private const uint AllItemsInViewOrder = 0x80000002; // SVGIO_ALLVIEW | SVGIO_FLAG_VIEWORDER
+
             // SysListView32's MSAA child IDs are one plus the native list index.
             // Resolve that index through this very IShellView, never through
             // filesystem enumeration order or the selection of another window.
@@ -851,13 +919,7 @@ namespace TrackpadForceClick
                 IShellItem item=null;
                 try
                 {
-                    var provider=browser as IServiceProviderNative;
-                    Guid service=new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), browserId=typeof(IShellBrowser).GUID;
-                    if (provider==null || provider.QueryService(ref service,ref browserId,out shellBrowser)!=0 || shellBrowser==null ||
-                        shellBrowser.QueryActiveShellView(out view)!=0 || view==null) return null;
-                    IntPtr viewHandle;
-                    if (view.GetWindow(out viewHandle)!=0 || viewHandle!=target.ShellView || !Native.IsWindowVisible(viewHandle) ||
-                        (viewHandle!=target.Hit && !Native.IsChild(viewHandle,target.Hit))) return null;
+                    if (!TryOpenView(browser, target, out shellBrowser, out view)) return null;
                     var folderView=view as IFolderView;
                     Guid folderId=typeof(IShellFolder).GUID, itemId=typeof(IShellItem).GUID;
                     if (folderView==null || folderView.GetFolder(ref folderId,out folder)!=0 || folder==null ||
@@ -865,16 +927,7 @@ namespace TrackpadForceClick
                         SHCreateItemWithParent(IntPtr.Zero,folder,relative,ref itemId,out item)!=0 || item==null) return null;
                     string name=ReadName(item,0);
                     if (!string.Equals(name,hitName,StringComparison.OrdinalIgnoreCase)) return null;
-                    string path = ReadName(item,0x80058000); // SIGDN_FILESYSPATH
-                    bool? directory = null;
-                    if (!String.IsNullOrEmpty(path))
-                    {
-                        const uint folderFlag = 0x20000000, streamFlag = 0x00400000;
-                        uint attributes;
-                        if (item.GetAttributes(folderFlag|streamFlag,out attributes)>=0)
-                            directory=(attributes & folderFlag)!=0 && (attributes & streamFlag)==0;
-                    }
-                    return ShellPreviewItem.FromShellMetadata(name,path,ReadName(item,0x80028000),directory);
+                    return PreviewItem(item, name, ReadName(item, 0x80058000));
                 }
                 catch(COMException) { return null; }
                 finally
@@ -883,6 +936,58 @@ namespace TrackpadForceClick
                     Release(folder); Release(view); Release(shellBrowser);
                 }
             }
+
+            internal static ShellPreviewItem FromViewOrder(object browser, PreviewTarget target, string status, string hitName)
+            {
+                if (string.IsNullOrEmpty(status) || string.IsNullOrEmpty(hitName)) return null;
+                IShellBrowser shellBrowser = null;
+                IShellView view = null;
+                IShellItemArray items = null;
+                IShellItem item = null;
+                try
+                {
+                    if (!TryOpenView(browser, target, out shellBrowser, out view)) return null;
+                    var folderView = view as IFolderView;
+                    Guid arrayId = typeof(IShellItemArray).GUID;
+                    uint count;
+                    if (folderView == null ||
+                        folderView.Items(AllItemsInViewOrder, ref arrayId, out items) != 0 || items == null ||
+                        items.GetCount(out count) != 0) return null;
+                    int index = ExplorerViewOrderIndex(status, count);
+                    if (index < 0 || items.GetItemAt((uint)index, out item) != 0 || item == null) return null;
+                    string name = ReadName(item, 0), path = ReadName(item, 0x80058000); // SIGDN_FILESYSPATH
+                    return ExplorerNameMatches(hitName, name, path) ? PreviewItem(item, name, path) : null;
+                }
+                catch (COMException) { return null; }
+                finally { Release(item); Release(items); Release(view); Release(shellBrowser); }
+            }
+
+            private static bool TryOpenView(object browser, PreviewTarget target, out IShellBrowser shellBrowser, out IShellView view)
+            {
+                shellBrowser = null;
+                view = null;
+                var provider = browser as IServiceProviderNative;
+                Guid service = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), browserId = typeof(IShellBrowser).GUID;
+                IntPtr handle;
+                return provider != null && provider.QueryService(ref service, ref browserId, out shellBrowser) == 0 &&
+                    shellBrowser != null && shellBrowser.QueryActiveShellView(out view) == 0 && view != null &&
+                    view.GetWindow(out handle) == 0 && handle == target.ShellView && Native.IsWindowVisible(handle) &&
+                    (handle == target.Hit || Native.IsChild(handle, target.Hit));
+            }
+
+            private static ShellPreviewItem PreviewItem(IShellItem item, string name, string path)
+            {
+                bool? directory = null;
+                if (!String.IsNullOrEmpty(path))
+                {
+                    const uint folder = 0x20000000, stream = 0x00400000;
+                    uint attributes;
+                    if (item.GetAttributes(folder | stream, out attributes) >= 0)
+                        directory = (attributes & folder) != 0 && (attributes & stream) == 0;
+                }
+                return ShellPreviewItem.FromShellMetadata(name, path, ReadName(item, 0x80028000), directory);
+            }
+
             private static string ReadName(IShellItem item,uint kind)
             {
                 IntPtr str=IntPtr.Zero;
@@ -899,6 +1004,15 @@ namespace TrackpadForceClick
                 void GetCurrentViewMode(); void SetCurrentViewMode();
                 [PreserveSig] int GetFolder(ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IShellFolder folder);
                 [PreserveSig] int Item(int index,out IntPtr pidl);
+                void ItemCount();
+                [PreserveSig] int Items(uint flags, ref Guid iid, out IShellItemArray items);
+            }
+            [ComImport,Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            private interface IShellItemArray
+            {
+                void BindToHandler(); void GetPropertyStore(); void GetPropertyDescriptionList(); void GetAttributes();
+                [PreserveSig] int GetCount(out uint count);
+                [PreserveSig] int GetItemAt(uint index, out IShellItem item);
             }
             [ComImport,Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
             private interface IShellItem

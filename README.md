@@ -1,6 +1,6 @@
 # MPP Hover Preview
 
-在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.9.0，程序文件名为 `SurfacePenPeek.exe`。 [下载 Windows x64 便携包](https://github.com/shmhlzy/MPP_Hover_Preview/releases/latest)
+在 Windows 资源管理器、桌面和标准文件对话框中，将笔尖悬停在文件或文件夹上即可打开预览。这是 Surface 笔悬停预览的开源仓库，当前版本为 0.9.1，程序文件名为 `SurfacePenPeek.exe`。 [下载 Windows x64 便携包](https://github.com/shmhlzy/MPP_Hover_Preview/releases/latest)
 
 ## 使用
 
@@ -22,7 +22,7 @@
 
 进入桌面、下载、文档、图片、音乐、视频或 OneDrive 账户根目录时，系统定位会通过 Windows Shell 核对路径，也支持已重定向到 OneDrive 的用户目录。个性化 OneDrive 名称可结合可见项目的云状态和修改日期核对。重名、搜索结果及虚拟位置等无法唯一确认路径的项目会跳过。对话框刚打开时，程序会短暂等待右侧列表准备好。
 
-资源管理器的搜索结果可能含有同名文件。悬停在已选中的结果上时，程序通过 Windows 核对笔尖命中的行与所选路径。无法确认身份的搜索结果会跳过。
+资源管理器按日期、类型等属性分组时，程序用 Windows 提供的整个视图顺序核对笔尖所在行。在普通文件夹或搜索结果里，已选中和未选中的文件都可以悬停预览。选区保持原样，无法确认身份的项目会跳过。
 
 ## 文档和文件读取状态
 
