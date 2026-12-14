@@ -8,6 +8,8 @@ using Microsoft.Win32;
 
 namespace TrackpadForceClick
 {
+    internal enum PickerCaptionSource { Navigation, FolderBreadcrumb, DesktopRoot }
+
     internal sealed class PickerCloudEntry
     {
         internal readonly string Name;
@@ -37,6 +39,7 @@ namespace TrackpadForceClick
         private static readonly Guid OneDrivePersonal = new Guid("018D5C66-4533-4307-9B53-224DE2ED1FE6");
         private static readonly Guid ShellFolderShortcut = new Guid("0E5AAE11-A475-4C5B-AB00-C66DE400274E");
         private static readonly Guid EnumItemsHandler = new Guid("94f60519-2850-4924-aa5a-d15e84868039");
+        private static readonly Guid PublicDocuments = new Guid("ED4824AF-DCE4-45A8-81E2-FC7965083634");
         private static readonly Guid[] KnownLocations = {
             DesktopId,
             new Guid("374DE290-123F-4565-9164-39C4925E467B"), // Downloads
@@ -44,11 +47,13 @@ namespace TrackpadForceClick
             new Guid("33E28130-4E1E-4676-835A-98395C3BC3BB"), // Pictures
             new Guid("4BD8D571-6D19-48D3-BE97-422220080E43"), // Music
             new Guid("18989B1D-99B5-455B-841C-AB7C74E4DDFC"), // Videos
+            new Guid("5E6C858F-0E22-4760-9AFE-EA3317B67173"), // Profile
+            PublicDocuments,
             new Guid("A52BBA46-E9E1-435F-B3D9-28DAA648C0F6")  // OneDrive
         };
         private static readonly string[] KnownParsingNames = {
             DesktopNamespace, "shell:Downloads", "shell:Personal", "shell:My Pictures",
-            "shell:My Music", "shell:My Video", "shell:OneDrive"
+            "shell:My Music", "shell:My Video", "shell:Profile", "shell:Common Documents", "shell:OneDrive"
         };
 
         // The caller only passes a parsing name read from the picker's own address controls.
@@ -90,7 +95,7 @@ namespace TrackpadForceClick
         // A caption is useful only when the picker independently corroborates
         // that this is a top-level navigation location. Compare with captions
         // obtained live from the Shell, including the user's redirected roots.
-        internal static string ResolveCaption(string caption)
+        internal static string ResolveCaption(string caption, PickerCaptionSource source = PickerCaptionSource.Navigation)
         {
             if (String.IsNullOrWhiteSpace(caption)) return null;
             string matched = null, desktopPath = null;
@@ -104,12 +109,17 @@ namespace TrackpadForceClick
                     if (item == null) continue;
                     bool isDesktop = id == DesktopId;
                     if (isDesktop) desktopPath = BackingFolder(item);
-                    if (!FolderCaptionMatches(item, caption)) continue;
+                    if (!FolderCaptionMatches(item, caption, id == PublicDocuments)) continue;
                     string candidate = isDesktop ? DesktopNamespace : BackingFolder(item);
                     if (!AddCandidate(ref matched, ref matchedVirtual, candidate, desktopPath)) return null;
                 }
                 finally { Release(item); }
             }
+
+            // With no matching navigation item, a display caption alone must
+            // never select an arbitrary pin. Require a matching Windows known folder.
+            if (source != PickerCaptionSource.Navigation && matched == null) return null;
+            if (source == PickerCaptionSource.DesktopRoot && matched != DesktopNamespace) return null;
 
             // Quick Access supplies the actual registered/pinned target, including
             // arbitrary directories. The Shell desktop contributes registered
@@ -130,7 +140,9 @@ namespace TrackpadForceClick
             }
             finally { Release(roots); }
             if (!CollectRegisteredCaptions(caption, desktopPath, elapsed, ref matched, ref matchedVirtual)) return null;
-            return matched;
+            // A restored Desktop directory excludes public Desktop items. Only
+            // the namespace root merges personal, public and virtual entries.
+            return source == PickerCaptionSource.FolderBreadcrumb && matched == DesktopNamespace ? desktopPath : matched;
         }
 
         // Windows may label cloud roots with a personalized account name. The
@@ -488,16 +500,60 @@ namespace TrackpadForceClick
             return true;
         }
 
-        private static bool FolderCaptionMatches(IShellItem item, string caption)
+        private static bool FolderCaptionMatches(IShellItem item, string caption, bool publicDocuments = false)
         {
-            return String.Equals(ReadDisplayName(item, NormalDisplayName), caption, StringComparison.Ordinal) ||
-                String.Equals(ReadDisplayName(item, AddressDisplayName), caption, StringComparison.Ordinal);
+            string normal = ReadDisplayName(item, NormalDisplayName);
+            if (string.Equals(normal, caption, StringComparison.Ordinal)) return true;
+            string address = ReadDisplayName(item, AddressDisplayName);
+            if (!AddressMatches(caption, publicDocuments, address)) return false;
+            // Quick Access may enumerate the same physical folder a second time.
+            if (address != "Documents") return true;
+            string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments, Environment.SpecialFolderOption.DoNotVerify);
+            return string.IsNullOrEmpty(common) || !string.Equals(BackingFolder(item), common, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool AddressMatches(string caption, bool publicDocuments, string address)
+        {
+            // The shared folder has its own display name but its address can simply be Documents.
+            return !publicDocuments && string.Equals(address, caption, StringComparison.Ordinal);
         }
 
         private static bool MatchesRow(string candidate, string rowName, string nameColumn)
         {
             return !String.IsNullOrEmpty(candidate) && (String.Equals(candidate, rowName, StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(candidate, nameColumn, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // System.ItemPathDisplay is the Shell's localized path for a physical folder.
+        internal static string DirectoryDisplayPath(string directory)
+        {
+            const uint fastPropertiesOnly = 8;
+            Guid iid = typeof(IPropertyStore).GUID;
+            IPropertyStore store;
+            if (SHGetPropertyStoreFromParsingName(directory, IntPtr.Zero, fastPropertiesOnly, ref iid, out store) != 0 || store == null)
+                return null;
+            var key = new PropertyKey { Format = new Guid("E3E0584C-B788-4A5A-BB20-7F5A44C9ACDD"), Id = 7 };
+            var value = new PropertyValue();
+            try
+            {
+                int status = store.GetValue(ref key, out value);
+                if (status != 0 || value.Pointer == IntPtr.Zero) return null;
+                if (value.Type == 31) return Marshal.PtrToStringUni(value.Pointer); // VT_LPWSTR
+                return value.Type == 8 ? Marshal.PtrToStringBSTR(value.Pointer) : null;
+            }
+            finally
+            {
+                PropVariantClear(ref value);
+                Release(store);
+            }
+        }
+
+        internal static string DirectoryDisplayName(string directory)
+        {
+            IShellItem item = FromParsingName(directory);
+            if (item == null) return null;
+            try { return ReadDisplayName(item, NormalDisplayName); }
+            finally { Release(item); }
         }
 
         private static bool IsSingleNamespaceId(string value, out Guid id)
@@ -583,6 +639,30 @@ namespace TrackpadForceClick
         {
             [PreserveSig] int Next(uint requested, [MarshalAs(UnmanagedType.Interface)] out IShellItem item, out uint read);
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropertyKey { internal Guid Format; internal uint Id; }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct PropertyValue
+        {
+            [FieldOffset(0)] internal ushort Type;
+            [FieldOffset(8)] internal IntPtr Pointer;
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            void GetCount();
+            void GetAt();
+            [PreserveSig] int GetValue(ref PropertyKey key, out PropertyValue value);
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHGetPropertyStoreFromParsingName(string path, IntPtr context, uint flags, ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern int PropVariantClear(ref PropertyValue value);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid,

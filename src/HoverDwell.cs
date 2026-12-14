@@ -92,27 +92,32 @@ namespace SurfacePenPeek
     internal sealed class PreviewCloseTracker
     {
         private bool wasInRange, wasInContact;
-        private bool? wasInside;
+        private bool wasOverSource;
 
         internal void Begin(PenSample sample)
         {
             wasInRange = sample.InRange;
             wasInContact = sample.InContact;
-            wasInside = true;
+            wasOverSource = true;
         }
 
-        internal CloseTrigger Observe(PenSample sample, bool? inside, bool insideInteractivePreview = false)
+        internal void Reset()
+        {
+            wasInRange = wasInContact = wasOverSource = false;
+        }
+
+        internal CloseTrigger Observe(PenSample sample, bool? overSource, bool insideInteractivePreview = false)
         {
             var events = CloseTrigger.None;
             if (wasInRange && !sample.InRange) events |= CloseTrigger.Lift;
             if (!wasInContact && sample.InContact && !insideInteractivePreview) events |= CloseTrigger.Touch;
-            if (wasInRange && sample.InRange && wasInside == true && inside == false)
+            if (wasInRange && sample.InRange && wasOverSource && overSource == false && !insideInteractivePreview)
                 events |= CloseTrigger.MoveAway;
 
             wasInRange = sample.InRange;
             wasInContact = sample.InContact;
-            if (!sample.InRange) wasInside = null;
-            else if (inside.HasValue) wasInside = inside;
+            if (!sample.InRange || overSource == false) wasOverSource = false;
+            else if (overSource == true && !insideInteractivePreview) wasOverSource = true;
             return events;
         }
     }

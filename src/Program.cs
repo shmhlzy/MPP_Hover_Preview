@@ -3,37 +3,53 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Windows.Forms;
 using TrackpadForceClick;
 using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("Surface Pen Peek")]
+#if PRIVATE_SEARCH_PROGRAMS
+[assembly: AssemblyProduct("Surface Pen Peek (Private)")]
+#else
 [assembly: AssemblyProduct("Surface Pen Peek")]
+#endif
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("0.9.2.0")]
-[assembly: AssemblyFileVersion("0.9.2.0")]
-[assembly: AssemblyInformationalVersion("0.9.2")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SurfacePenPeek
 {
     internal static class Program
     {
-        private static readonly uint ShowSettings = RegisterWindowMessage("SurfacePenPeek.ShowSettings.V1");
+#if PRIVATE_SEARCH_PROGRAMS
+        internal const string Title = "Surface 笔悬停预览（非公开版）";
+#else
         internal const string Title = "Surface 笔悬停预览";
+#endif
 
         [STAThread]
         private static void Main(string[] args)
         {
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
+            if (LocalPreviewDwg.RunWorkerIfRequested(args)) return;
             bool trayOnly = Array.IndexOf(args, StartupRegistration.TrayArgument) >= 0;
             bool primary;
-            using (var mutex = new Mutex(true, @"Local\SurfacePenPeek.Tray.v1", out primary))
+            Mutex mutex;
+            try { mutex = new Mutex(true, @"Local\SurfacePenPeek.Tray.v1", out primary); }
+            catch (UnauthorizedAccessException)
+            {
+                if (!trayOnly) SettingsActivation.RevealExisting();
+                return;
+            }
+            using (mutex)
             {
                 if (!primary)
                 {
-                    if (!trayOnly) PostMessage(new IntPtr(0xffff), ShowSettings, IntPtr.Zero, IntPtr.Zero);
+                    if (!trayOnly) SettingsActivation.RevealExisting();
                     return;
                 }
 
@@ -41,7 +57,10 @@ namespace SurfacePenPeek
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    using (var panel = new SettingsPanel(ShowSettings))
+#if PRIVATE_SEARCH_PROGRAMS
+                    CustomSearchPrograms.Load();
+#endif
+                    using (var panel = new SettingsPanel(SettingsActivation.Message))
                     using (var context = new ApplicationContext())
                     {
                         panel.FormClosed += delegate { context.ExitThread(); };
@@ -53,8 +72,6 @@ namespace SurfacePenPeek
             }
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string message);
-        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     }
 
     internal sealed class SettingsPanel : Form, IMessageFilter
@@ -134,7 +151,7 @@ namespace SurfacePenPeek
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, ColumnCount = 1, Padding = new Padding(22, 17, 22, 13) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(layout);
-            AddRow(layout, NewLabel("在资源管理器、桌面或系统文件对话框中悬停预览。"), 0, 12);
+            AddRow(layout, NewLabel("在资源管理器、桌面、系统文件对话框或 Everything 搜索结果中悬停预览。"), 0, 12);
 
             var threshold = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
             var delayLabel = NewLabel("悬停触发时间");
@@ -156,6 +173,11 @@ namespace SurfacePenPeek
             quit.Click += delegate { ExitProgram(); };
             var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
             actions.Controls.AddRange(new Control[] { check, quit });
+#if PRIVATE_SEARCH_PROGRAMS
+            var searchPrograms = new Button { Text = "自定义搜索程序…", AutoSize = true };
+            searchPrograms.Click += delegate { CustomSearchPrograms.Edit(this); };
+            actions.Controls.Add(searchPrograms);
+#endif
             AddRow(layout, actions, 0, 4);
             startup.Text = "登录 Windows 后自动启动";
             startup.Click += delegate { SetStartup(); };
@@ -290,7 +312,8 @@ namespace SurfacePenPeek
 
         private void StartInput()
         {
-            try { input = new PenInput(OnPen, message => inputStatus.Text = "笔输入  " + message, () => ResetHover(false)); }
+            try { input = new PenInput(OnPen, message => inputStatus.Text = "笔输入  " + message,
+                keepRetained => ResetHover(false, keepRetained)); }
             catch (System.ComponentModel.Win32Exception e) { inputStatus.Text = "笔输入初始化失败。错误码 " + e.NativeErrorCode; }
         }
 
@@ -355,21 +378,23 @@ namespace SurfacePenPeek
             if (pause.Checked || exiting) return;
             bool? inside = null;
             bool mayPreviewBehind = false;
-            if (shown != null && shown.Session.IsClosed) CloseShown();
+            if (shown != null && shown.Session.IsClosed) SessionClosed(shown);
+            if (shown != null && !retained && sample.InRange && sample.ButtonOrEraser) CloseShown();
             if (shown != null)
             {
                 bool overPreview = false;
+                bool? overSource = null;
                 if (sample.InRange && sample.HasPosition)
                 {
                     overPreview = retained && shown.Session.ContainsInteractionPoint(sample.Position);
                     bool moved = !lastSample.HasPosition || sample.Position != lastSample.Position;
-                    bool overSource = !retained && moved ? shown.Session.HoverContains(sample.Position) :
+                    overSource = !retained && moved ? shown.Session.HoverContains(sample.Position) :
                         shown.Session.HoverItemContains(sample.Position);
-                    inside = overPreview || overSource;
-                    mayPreviewBehind = overPreview && !overSource && shown.Session.RetainedHoverLocalWindowHandle != IntPtr.Zero;
+                    inside = overPreview || overSource.Value;
+                    mayPreviewBehind = overPreview && !overSource.Value && shown.Session.RetainedHoverLocalWindowHandle != IntPtr.Zero;
                 }
                 // The retained preview has usable controls, including the manual Peek button.
-                var events = closeTracker.Observe(sample, inside, overPreview);
+                var events = closeTracker.Observe(sample, overSource, overPreview);
                 var closingEvents = settings.AutoClose & events;
                 if (closingEvents != CloseTrigger.None)
                 {
@@ -397,11 +422,11 @@ namespace SurfacePenPeek
             if (!position.HasValue || !dwell.TryTrigger(clock.ElapsedMilliseconds)) return;
             hoverTimer.Stop();
             Point point = position.Value;
-            IntPtr covering = IntPtr.Zero, retainedPicker = IntPtr.Zero;
+            IntPtr covering = IntPtr.Zero, retainedList = IntPtr.Zero;
             if (retained && shown != null)
             {
                 covering = shown.Session.RetainedHoverLocalWindowHandle;
-                retainedPicker = shown.Session.RetainedHoverPickerWindowHandle;
+                retainedList = shown.Session.RetainedHoverListWindowHandle;
                 if (shown.Session.ContainsInteractionPoint(point))
                 {
                     if (!PeekImageWindow.CanPreviewBehind(covering, point)) return;
@@ -423,21 +448,28 @@ namespace SurfacePenPeek
                 closeTracker.Begin(lastSample);
                 dwell.Reset();
                 haptics.Pulse(true, settings.OpeningStrength);
-            }, coveringRetainedWindow: covering, retainedPickerDialog: retainedPicker);
+            }, coveringRetainedWindow: covering, retainedListWindow: retainedList);
             if (request.Session == null)
             {
                 PendingClosed(request);
                 if (shown == null) previewStatus.Text = "等待悬停于文件或文件夹";
             }
-            else if (pending == request)
+            else if (request.Session.IsClosed) SessionClosed(request);
+            else
             {
-                if (request.Session.IsClosed) PendingClosed(request);
-                else
-                {
-                    request.Session.Closed += () => PendingClosed(request);
-                    if (shown == null) previewStatus.Text = "正在定位悬停项目";
-                }
+                request.Session.Closed += () => SessionClosed(request);
+                if (pending == request && shown == null) previewStatus.Text = "正在定位悬停项目";
             }
+        }
+
+        private void SessionClosed(HoverRequest request)
+        {
+            if (shown == request)
+            {
+                CloseShown(false);
+                if (pending == null) previewStatus.Text = "预览已收起";
+            }
+            else PendingClosed(request);
         }
 
         private void PendingClosed(HoverRequest request)
@@ -496,14 +528,16 @@ namespace SurfacePenPeek
             if (request.Session != null) request.Session.Close();
         }
 
-        private void ResetHover(bool notify = true)
+        private void ResetHover(bool notify = true, bool keepRetained = false)
         {
             hoverTimer.Stop();
             dwell.Reset();
             lastSample = default(PenSample);
             position = null;
             closedByPen = System.Windows.Rect.Empty;
+            closeTracker.Reset();
             CancelPending();
+            if (keepRetained && retained) return;
             CloseShown(notify);
             if (!notify) previewStatus.Text = pause.Checked ? "已暂停悬停预览" : "等待笔尖悬停";
         }
@@ -548,9 +582,25 @@ namespace SurfacePenPeek
             Close();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (showMessage != 0) SettingsActivation.Register(Handle);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (showMessage != 0 && IsHandleCreated) SettingsActivation.Unregister(Handle);
+            base.OnHandleDestroyed(e);
+        }
+
         protected override void WndProc(ref Message message)
         {
-            if (showMessage != 0 && (uint)message.Msg == showMessage) { Reveal(); return; }
+            if (showMessage != 0 && (uint)message.Msg == showMessage)
+            {
+                if (message.WParam == IntPtr.Zero && message.LParam == IntPtr.Zero) Reveal();
+                return;
+            }
             base.WndProc(ref message);
         }
 

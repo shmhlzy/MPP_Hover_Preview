@@ -63,7 +63,7 @@ namespace SurfacePenPeek
 
         private readonly Action<PenSample> receive;
         private readonly Action<string> status;
-        private readonly Action reset;
+        private readonly Action<bool> reset;
         private readonly Dictionary<IntPtr, DeviceProbe> devices = new Dictionary<IntPtr, DeviceProbe>();
         private readonly Native.WinEvent desktopChanged;
         private readonly Timer watchdog = new Timer { Interval = 250 };
@@ -93,7 +93,7 @@ namespace SurfacePenPeek
             digitizerAvailability = DetectDigitizerAvailability();
         }
 
-        internal PenInput(Action<PenSample> receive, Action<string> status, Action reset = null)
+        internal PenInput(Action<PenSample> receive, Action<string> status, Action<bool> reset = null)
         {
             if (receive == null) throw new ArgumentNullException("receive");
             this.receive = receive;
@@ -134,15 +134,17 @@ namespace SurfacePenPeek
                         RefreshDeviceAvailability();
                         break;
                     case DisplayChange:
-                    case PointerDeviceChange:
                         ResetDevices();
                         break;
+                    case PointerDeviceChange:
+                        ResetDevices(keepRetained: true);
+                        break;
                     case PowerBroadcast:
-                        int powerEvent = message.WParam.ToInt32();
+                        long powerEvent = message.WParam.ToInt64();
                         if (powerEvent == 4 || powerEvent == 7 || powerEvent == 18) ResetDevices(); // suspend, user resume, automatic resume
                         break;
                     case SessionChange:
-                        int sessionEvent = message.WParam.ToInt32();
+                        long sessionEvent = message.WParam.ToInt64();
                         if (sessionEvent >= 1 && sessionEvent <= 8) ResetDevices(); // connection, logon, lock and unlock
                         break;
                     case PointerOutOfRange:
@@ -268,7 +270,7 @@ namespace SurfacePenPeek
             EndRange();
         }
 
-        private void ResetDevices()
+        private void ResetDevices(bool keepRetained = false)
         {
             bool wasInRange = active != IntPtr.Zero;
             active = IntPtr.Zero;
@@ -276,7 +278,7 @@ namespace SurfacePenPeek
             watchdog.Stop();
             devices.Clear();
             compatibilityDiagnostic = string.Empty;
-            if (reset != null) reset();
+            if (reset != null) reset(keepRetained);
             else if (wasInRange) receive(last);
             if (registered) ReportDeviceAvailability();
         }

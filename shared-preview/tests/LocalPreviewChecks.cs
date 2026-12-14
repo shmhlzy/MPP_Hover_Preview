@@ -66,6 +66,14 @@ namespace TrackpadForceClick
                 Check(LocalPreviewContent.Classify(string.Empty, RecycleBin) == LocalPreviewKind.ShellItem &&
                     LocalPreviewRecycleBin.IsItem(RecycleBin) && recycled.Details.Any(x => x.Key == "包含"),
                     "Shell-only Recycle Bin gets read-only aggregate information");
+                LocalPreviewContent initialWord = null;
+                var timedWord = LocalPreviewOffice.Read(files.Word, CancellationToken.None, new Size(640,480), page => {
+                    initialWord = page;
+                    Thread.Sleep(5200); // Hold the actual renderer beyond its five-second local deadline.
+                });
+                Check(initialWord != null && initialWord.Word == WordPreviewState.Preliminary &&
+                    timedWord.Word == WordPreviewState.Partial && timedWord.Summary.Contains("超时") &&
+                    timedWord.PageImage != null && timedWord.PageImage == initialWord.PageImage, "timeout retains the rendered Word page");
                 var word = LocalPreviewContent.Read(files.Word, Kind(files.Word), CancellationToken.None);
                 Check(word.Kind == LocalPreviewKind.Office && word.Text.Contains(WordMarker),
                     "Word body from an Open XML package");
@@ -77,6 +85,16 @@ namespace TrackpadForceClick
                 var presentation = LocalPreviewContent.Read(files.Slides, Kind(files.Slides), CancellationToken.None);
                 Check(presentation.Kind == LocalPreviewKind.Office && presentation.Text.Contains(SlideMarker),
                     "PowerPoint follows the presentation relationship to the first slide");
+                var rotated = PeekImagePreviewer.DecodeThumbnail(files.RawPreviewOnly, 200);
+                Check(rotated != null && rotated.PixelHeight > rotated.PixelWidth, "RAW inherits outer IFD0 orientation");
+                string canon = Path.ChangeExtension(files.RawPreviewOnly, ".cr3");
+                try
+                {
+                    WriteCr3Preview(canon, File.ReadAllBytes(files.RawPreviewOnly));
+                    var cr3 = PeekImagePreviewer.DecodeThumbnail(canon, 200);
+                    Check(cr3 != null && cr3.PixelHeight > cr3.PixelWidth, "CR3 inherits CMT1 orientation");
+                }
+                finally { File.Delete(canon); }
                 var raw = PeekImagePreviewer.Decode(files.RawImage, new Size(200, 200));
                 Check(PeekImagePreviewer.IsRaw(files.RawImage) && raw != null && raw.IsFrozen && BitmapIs(raw, true),
                     "DNG embedded preview is decoded as image pixels");
@@ -93,7 +111,7 @@ namespace TrackpadForceClick
                     catch (OperationCanceledException) { canceled = true; }
                     Check(canceled, "release cancellation before ZIP read");
                 }
-                return 18;
+                return 21;
             }
         }
 
@@ -596,6 +614,25 @@ namespace TrackpadForceClick
             }
         }
 
+        private static void WriteCr3Preview(string path, byte[] tiff)
+        {
+            // Reuse the orientation-only fixture. Its embedded JPEG starts at byte 50.
+            int jpeg = tiff.Length - 50;
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                Action<int> big = n => writer.Write(System.Net.IPAddress.HostToNetworkOrder(n));
+                big(16); big(0x66747970); big(0x63727820); big(0);
+                big(40 + tiff.Length); big(0x6d6f6f76);
+                big(32 + tiff.Length); big(0x75756964);
+                writer.Write(new byte[] { 0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48 });
+                big(8 + tiff.Length); big(0x434d5431); writer.Write(tiff);
+                big(56 + jpeg); big(0x75756964);
+                writer.Write(new byte[] { 0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16 });
+                writer.Write(new byte[8]); big(24 + jpeg); big(0x50525657);
+                writer.Write(new byte[12]); big(jpeg); writer.Write(tiff, 50, jpeg);
+            }
+        }
+
         private static void WriteRawPreview(string file, bool includeOriginalSize)
         {
             byte[] jpeg;
@@ -613,8 +650,9 @@ namespace TrackpadForceClick
                 writer.Write((ushort)0x4949);
                 writer.Write((ushort)42);
                 writer.Write(8u);
-                writer.Write((ushort)2);
-                WriteTiffEntry(writer, 513, includeOriginalSize ? 80u : 38u);
+                writer.Write((ushort)(includeOriginalSize ? 2 : 3));
+                if (!includeOriginalSize) WriteTiffEntry(writer, 274, 6);
+                WriteTiffEntry(writer, 513, includeOriginalSize ? 80u : 50u);
                 WriteTiffEntry(writer, 514, (uint)jpeg.Length);
                 writer.Write(includeOriginalSize ? 38u : 0u);
                 if (includeOriginalSize)
@@ -657,9 +695,9 @@ namespace TrackpadForceClick
                 "xl/_rels/workbook.xml.rels", relations + "<Relationship Id='rId7' Type='" + rs +
                     "/worksheet' Target='worksheets/sheet4.xml'/><Relationship Id='rId8' Type='" + rs +
                     "/sharedStrings' Target='sharedStrings.xml'/></Relationships>",
-                "xl/sharedStrings.xml", "<sst xmlns='" + sheetNs + "' count='1' uniqueCount='1'><si><t>预算</t></si></sst>",
+                "XL/SharedStrings.xml", "<sst xmlns='" + sheetNs + "' count='1' uniqueCount='1'><si><t>预</t><rPh><t>yu</t></rPh><t>算</t></si></sst>",
                 "xl/worksheets/sheet4.xml", "<worksheet xmlns='" + sheetNs + "'><sheetData><row r='1'>" +
-                    "<c r='A1' t='s'><v>0</v></c><c r='C1' t='inlineStr'><is><t>状态</t></is></c></row>" +
+                    "<c r='A1' t='s'><v>0</v></c><c r='C1' t='inlineStr'><is><t>状</t><rPh><t>zhuang</t></rPh><t>态</t></is></c></row>" +
                     "<row r='2'><c r='A2'><v>12.5</v></c></row></sheetData></worksheet>"
             });
             WritePackage(slides, "ppt/presentation.xml", "presentationml.presentation.main", new[] {

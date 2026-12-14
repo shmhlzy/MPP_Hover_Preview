@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
@@ -12,6 +13,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using TrackpadForceClick;
 using DependencyObject = System.Windows.DependencyObject;
 using PreviewButton = System.Windows.Controls.Button;
@@ -27,8 +29,12 @@ namespace SurfacePenPeek
         [STAThread]
         private static int Main(string[] args)
         {
+            if (LocalPreviewPdf.RunWorkerIfRequested(args) || LocalPreviewDwg.RunWorkerIfRequested(args))
+                return Environment.ExitCode;
             try
             {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
                 if (args.Length == 1 && args[0] == "--startup-registry")
                 {
                     CheckStartupRegistration();
@@ -41,26 +47,69 @@ namespace SurfacePenPeek
                     Console.WriteLine("SurfacePenPeek bundled 7-Zip verified.");
                     return 0;
                 }
+                if (args.Length == 3 && args[0] == "--hover-search-smoke")
+                {
+                    LocalPreviewChecks.SearchSmoke(args[1], args[2]);
+                    return 0;
+                }
+                if (args.Length == 1 && args[0] == "--haptic-io-smoke")
+                {
+                    CheckHapticReadDeadline();
+                    Console.WriteLine("SurfacePenPeek HID read deadline: {0} checks passed.", passed);
+                    return 0;
+                }
+                if (args.Length == 2 && args[0] == "--settings-link-smoke")
+                {
+                    bool rejected = false;
+                    try { SettingsFile.VerifyPath(args[1], true); }
+                    catch (UnauthorizedAccessException) { rejected = true; }
+                    Expect(rejected, "strict settings access refuses the redirected ancestor");
+                    Console.WriteLine("SurfacePenPeek redirected settings path refused.");
+                    return 0;
+                }
                 CheckDwell();
                 CheckPenInput();
                 CheckHapticWaveforms();
                 CheckCloseTriggers();
                 CheckCancellation();
                 CheckSettings();
+                CheckSettingsDpi();
                 CheckCompatibilityStates();
                 CheckArchiveFallback();
                 CheckCloudAvailability();
                 passed += CommonPickerSelectionChecks.Run();
                 passed += ExplorerIdentityChecks.Run();
+                passed += SelectionWakeChecks.Run();
+                passed += SlowShellChecks.Run();
                 passed += PreviewLimitChecks.Run();
                 passed += LocalPreviewChecks.Run();
                 passed += LocalPreviewChecks.RunLargeOffice();
                 passed += LocalPreviewChecks.RunFormattedOffice();
                 passed += AddedPreviewChecks.Run();
+                passed += LocalPreviewChecks.RunNetwork();
+                passed += LocalPreviewChecks.RunCad();
+                Expect(LocalPreviewDwg.WorkerFailure(new UnauthorizedAccessException(), true) == LocalPreviewIssue.NetworkUnreadable &&
+                    LocalPreviewDwg.WorkerFailure(new IOException("fixture sharing conflict", unchecked((int)0x80070020)), true) ==
+                        LocalPreviewIssue.NetworkUnreadable, "remote DWG worker preserves file access and sharing failures");
+                Expect(LocalPreviewDwg.WorkerFailure(new InvalidDataException(), true) == LocalPreviewIssue.DwgRenderFailed &&
+                    LocalPreviewDwg.WorkerFailure(new UnauthorizedAccessException(), false) == LocalPreviewIssue.DwgRenderFailed,
+                    "the DWG worker keeps parser and local rendering errors distinct from network failures");
+                passed += LocalPreviewChecks.RunCadViews();
+                passed += LocalPreviewChecks.RunSearchLists();
+#if PRIVATE_SEARCH_PROGRAMS
+                passed += LocalPreviewChecks.RunCustomSearchPrograms();
+#endif
+                passed += LocalPreviewChecks.RunVisio();
+                bool hoverFormats = args.Length == 2 && args[0] == "--hover-formats-smoke";
+                passed += LocalPreviewChecks.RunTemplates(hoverFormats ? (Action<string>)CheckRenderedHover : null);
+                passed += LocalPreviewChecks.RunPowerPoint();
+                passed += PreviewDpiChecks.Run();
                 CheckVisioIntegration(args.Length == 2 && args[0] == "--hover-visio-smoke" ? Path.GetFullPath(args[1]) : null);
                 if (args.Length == 1 && args[0] == "--hover-cloud-smoke") CheckCloudHover();
                 if (args.Length == 1 && args[0] == "--hover-rich-document-smoke") CheckRichDocumentHover();
                 if (args.Length == 1 && args[0] == "--office-preview-smoke") LocalPreviewChecks.FormattedOfficeWindowSmoke();
+                if (args.Length == 1 && args[0] == "--network-preview-isolation") LocalPreviewChecks.RunNetworkIsolationSmoke();
+                if (hoverFormats) CheckCadHover(Path.GetFullPath(args[1]));
                 if (args.Length == 2 && args[0] == "--panel-image") DrawPanel(args[1]);
                 if (args.Length == 2 && args[0] == "--compatibility-image") DrawCompatibility(args[1]);
                 Console.WriteLine("SurfacePenPeek: {0} checks passed.", passed);
@@ -127,16 +176,20 @@ namespace SurfacePenPeek
             Expect(!PenInput.DeviceRetryDue(999, 0) && PenInput.DeviceRetryDue(1000, 0) &&
                 PenInput.DeviceRetryDue(int.MinValue + 499, int.MaxValue - 500),
                 "descriptor retries respect the delay across tick-count wrap");
-            int resets = 0;
-            using (var input = new PenInput(sample => { }, null, () => resets++))
+            var resets = new List<bool>();
+            using (var input = new PenInput(sample => { }, null, keepRetained => resets.Add(keepRetained)))
             {
-                int initial = resets;
+                resets.Clear();
                 SendMessage(input.Handle, 0x0218, new IntPtr(0xA), IntPtr.Zero); // PBT_APMPOWERSTATUSCHANGE
-                Expect(resets == initial, "power status alone leaves hover state intact");
+                SendMessage(input.Handle, 0x0218, new IntPtr(0x10000000aL), IntPtr.Zero);
+                Expect(resets.Count == 0, "power status, including an unrelated high word, leaves hover state intact");
                 SendMessage(input.Handle, 0x0218, new IntPtr(4), IntPtr.Zero); // PBT_APMSUSPEND
                 SendMessage(input.Handle, 0x0218, new IntPtr(18), IntPtr.Zero); // PBT_APMRESUMEAUTOMATIC
                 SendMessage(input.Handle, 0x02B1, new IntPtr(7), IntPtr.Zero); // WTS_SESSION_LOCK
-                Expect(resets == initial + 3, "suspend, resume and session lock reset the hover state");
+                SendMessage(input.Handle, 0x02B1, new IntPtr(8), IntPtr.Zero); // WTS_SESSION_UNLOCK
+                Expect(resets.Count == 4 && !resets.Contains(true), "suspend, resume, lock and unlock close any retained preview");
+                SendMessage(input.Handle, 0x0238, IntPtr.Zero, IntPtr.Zero); // WM_POINTERDEVICECHANGE
+                Expect(resets.Count == 5 && resets[4], "transient pointer device changes preserve a retained preview");
             }
         }
 
@@ -193,7 +246,58 @@ namespace SurfacePenPeek
             Expect(tracker.Observe(contact, true, true) == CloseTrigger.None, "pen can tap the retained preview's controls");
             Expect(tracker.Observe(hover, true, true) == CloseTrigger.None, "lifting from a control can continue hovering in the retained preview");
             Expect(tracker.Observe(contact, false) == (CloseTrigger.Touch | CloseTrigger.MoveAway), "a later pen tap outside still applies the close rules");
+            tracker.Begin(hover);
+            tracker.Observe(outside, null);
+            Expect(tracker.Observe(hover, true, true) == CloseTrigger.None &&
+                tracker.Observe(contact, false, true) == CloseTrigger.None &&
+                tracker.Observe(hover, false) == CloseTrigger.None,
+                "operating and leaving a retained window after lifting does not arm move-away");
+            tracker.Begin(hover);
+            Expect(tracker.Observe(hover, false, true) == CloseTrigger.None &&
+                tracker.Observe(hover, false) == CloseTrigger.None,
+                "moving from a source into the retained window consumes the departure");
+            Expect(tracker.Observe(hover, true) == CloseTrigger.None &&
+                tracker.Observe(hover, false) == CloseTrigger.MoveAway, "returning to the real file still rearms move-away");
         }
+
+        private static void CheckHapticReadDeadline()
+        {
+            using (var server = new AnonymousPipeServerStream(PipeDirection.In))
+            using (var client = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle))
+            {
+                bool issued = false;
+                int nativeError = 0;
+                Exception fault = null;
+                var worker = new Thread(() => {
+                    try
+                    {
+                        PenHaptics.PenConnection.ReadFeatureWithDeadline(() => {
+                            issued = true;
+                            int read;
+                            if (!ReadFile(server.SafePipeHandle, new byte[1], 1, out read, IntPtr.Zero))
+                                nativeError = Marshal.GetLastWin32Error();
+                            return false;
+                        }, 120);
+                    }
+                    catch (Exception error) { fault = error; }
+                }) { IsBackground = true };
+                worker.Start();
+                bool completed = worker.Join(2000);
+                if (!completed)
+                {
+                    client.Dispose();
+                    worker.Join(1000);
+                }
+                Expect(completed && fault == null && issued && nativeError == 995,
+                    string.Format("the dedicated thread cancels a blocked synchronous read (finished={0}, read={1}, error={2}, fault={3})",
+                        completed, issued, nativeError, fault));
+            }
+            Expect(PenHaptics.DescribeSendError(1460) == "1460" &&
+                PenHaptics.DescribeSendError(unchecked((int)0x80070005)) == "0x80070005", "feedback errors distinguish Win32 and HRESULT values");
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(SafePipeHandle pipe, [Out] byte[] buffer, int length, out int count, IntPtr overlapped);
 
         private static void CheckCancellation()
         {
@@ -257,9 +361,40 @@ namespace SurfacePenPeek
             finally
             {
                 File.Delete(path);
-                File.Delete(path + ".new");
+            }
+            Directory.CreateDirectory(path);
+            string occupied = Path.Combine(path, "settings.txt");
+            Directory.CreateDirectory(occupied);
+            try
+            {
+                bool failed = false;
+                try { SettingsFile.WriteLines(occupied, new[] { "fixture" }); }
+                catch (IOException) { failed = true; }
+                catch (UnauthorizedAccessException) { failed = true; }
+                Expect(failed && Directory.Exists(occupied) && Directory.GetFiles(path).Length == 0,
+                    "a failed settings replacement preserves the target and removes its temp file");
+            }
+            finally
+            {
+                Directory.Delete(occupied);
+                Directory.Delete(path);
             }
         }
+
+        private static void CheckSettingsDpi()
+        {
+            using (var settings = new SettingsPanel(0))
+            using (var compatibility = new CompatibilityWindow(null, ""))
+            {
+                var perMonitorV2 = new IntPtr(-4);
+                Expect(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(settings.Handle), perMonitorV2) &&
+                    AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(compatibility.Handle), perMonitorV2),
+                    "settings and compatibility windows opt into per-monitor v2 DPI");
+            }
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
 
         private static void CheckStartupRegistration()
         {
@@ -340,6 +475,11 @@ namespace SurfacePenPeek
                 "recall-on-open data is online-only");
             Expect(PreviewFileAvailability.Classify(FileAttributes.ReparsePoint, cloudTag, 0x11) == CloudAvailability.Unknown,
                 "indeterminate provider state cannot authorize content reads");
+            Expect(PreviewFileAvailability.ClassifyEntry(recallOnOpen, 0, 0) == CloudAvailability.CloudOnly &&
+                PreviewFileAvailability.ClassifyEntry(FileAttributes.ReparsePoint, 0xa000000c, 0) == CloudAvailability.Unknown,
+                "unavailable directory entries and symbolic links block content reads");
+            Expect(PreviewFileAvailability.SettingsMissing(2) && PreviewFileAvailability.SettingsMissing(18) &&
+                !PreviewFileAvailability.SettingsMissing(5), "only absent folder settings can be ignored");
             FileAttributes taggedDirectory = FileAttributes.Directory | FileAttributes.ReparsePoint;
             var availableDirectory = new PreviewFileAvailability(CloudAvailability.Available, FileAttributes.Directory, 0, DateTime.MinValue, true);
             var availableCloud = new PreviewFileAvailability(CloudAvailability.Available, taggedDirectory, 0, DateTime.MinValue, true, true);
@@ -470,6 +610,49 @@ namespace SurfacePenPeek
             }
         }
 
+        private static void CheckCadHover(string samples)
+        {
+            foreach (string name in new[] { "blocks-and-tables.dwg", "example_2018.dwg", "drawing.dxf",
+                "binary-2018.dxf", "blocks-and-tables.dwf" })
+                CheckRenderedHover(Path.Combine(samples, name));
+            string template = Path.Combine(Path.GetTempPath(), "SurfacePenPeek-" + Guid.NewGuid().ToString("N") + ".dwt");
+            File.Copy(Path.Combine(samples, "blocks-and-tables.dwg"), template);
+            try { CheckRenderedHover(template); }
+            finally { File.Delete(template); }
+        }
+
+        private static void CheckRenderedHover(string file)
+        {
+            var kind = LocalPreviewContent.Classify(file, null);
+            CheckRetainedHover(file, delegate(PreviewSession session, IntPtr handle, DependencyObject root)
+            {
+                WaitForPreview(delegate
+                {
+                    if (kind == LocalPreviewKind.Office && FindPreview<ExcelSheetView>(root, x => x.IsVisible) != null)
+                        return true;
+                    var artwork = FindPreview<PreviewImage>(root, x => x.IsVisible && x.Source != null &&
+                        (x.Name == "PreviewPageImage" || x.Name == "WordPreviewPage" ||
+                         x.Name == "PowerPointSlideArtwork" || x.Name == "OfficePreviewArtwork"));
+                    if (LocalPreviewCad.IsDwg(file))
+                    {
+                        var bitmap = artwork == null ? null : artwork.Source as BitmapSource;
+                        return bitmap != null && Math.Max(bitmap.PixelWidth, bitmap.PixelHeight) >= 1200;
+                    }
+                    return artwork != null || (kind == LocalPreviewKind.Office &&
+                        FindPreview<System.Windows.Controls.TextBox>(root, x => x.IsVisible && !string.IsNullOrWhiteSpace(x.Text)) != null);
+                }, "rendered hover for " + Path.GetFileName(file));
+                var next = FindPreview<PreviewButton>(root, x => x.IsVisible && x.IsEnabled &&
+                    string.Equals(x.Content as string, "下一页", StringComparison.Ordinal));
+                if (next != null && (kind == LocalPreviewKind.Visio || kind == LocalPreviewKind.Cad))
+                {
+                    next.RaiseEvent(new System.Windows.RoutedEventArgs(PreviewButton.ClickEvent));
+                    WaitForVisioPage(root, "2 /");
+                }
+                Expect(session.WindowHandle == handle && session.ProcessId == 0, "the retained hover uses the original preview window");
+            });
+            Console.WriteLine("Verified hover for " + Path.GetExtension(file));
+        }
+
         private static void CheckRetainedHover(string file, Action<PreviewSession, IntPtr, DependencyObject> verify)
         {
             var bounds = Screen.PrimaryScreen.WorkingArea;
@@ -495,6 +678,8 @@ namespace SurfacePenPeek
                 Expect(close != null && !close.IsVisible, "passive hover waits before exposing the close button");
                 int dismissals = 0;
                 bool manually = false;
+                bool dismissalBeforeClose = false;
+                session.Closed += () => dismissalBeforeClose = dismissals == 1 && manually;
                 Expect(session.TryKeepAfterHover(manual => { manually = manual; dismissals++; }), "Surface hover session retains its window");
                 pen.End();
                 verify(session, handle, root);
@@ -506,6 +691,7 @@ namespace SurfacePenPeek
                 close.RaiseEvent(new System.Windows.RoutedEventArgs(PreviewButton.ClickEvent));
                 WaitForPreview(delegate { return session.IsClosed && !Native.IsWindowVisible(handle); }, "manual closure of the retained hover window");
                 Expect(dismissals == 1 && manually, "manual closure is reported to the Surface hover controller once");
+                Expect(dismissalBeforeClose, "manual dismissal is reported before the general close event");
             }
             finally { session.Close(); PeekImageWindow.DismissActive(); }
         }
@@ -551,8 +737,6 @@ namespace SurfacePenPeek
 
         private static void DrawPanel(string path)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
             using (var panel = new SettingsPanel(0))
             {
                 panel.ShowInTaskbar = false;
@@ -571,8 +755,6 @@ namespace SurfacePenPeek
 
         private static void DrawCompatibility(string path)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
             using (var input = new PenInput(sample => { }, null))
             using (var panel = new CompatibilityWindow(input, "等待报告"))
             {

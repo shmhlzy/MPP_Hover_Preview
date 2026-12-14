@@ -208,7 +208,7 @@ namespace SurfacePenPeek
                             lock (gate)
                                 if (generation == request.Generation)
                                     retryBluetoothAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * BluetoothRetrySeconds;
-                            unsuccessful = "蓝牙笔触感发送失败，错误码 " + error;
+                            unsuccessful = "蓝牙笔触感发送失败，错误码 " + DescribeSendError(error);
                         }
                         if (bound != null && IsCurrent(request))
                         {
@@ -241,7 +241,10 @@ namespace SurfacePenPeek
                     findingBluetooth = true;
                     int interval = wait ? BluetoothRetrySeconds : BoundBluetoothRetrySeconds;
                     retryBluetoothAt = now + Stopwatch.Frequency * interval;
-                    ThreadPool.QueueUserWorkItem(delegate { FindBluetooth(request.Generation); });
+                    var discovery = new Thread(() => FindBluetooth(request.Generation)) {
+                        IsBackground = true, Name = "SurfacePenPeek.BluetoothDiscovery"
+                    };
+                    discovery.Start();
                 }
 
                 // Windows feedback can play while the synchronous HID discovery runs.
@@ -268,15 +271,23 @@ namespace SurfacePenPeek
                 lock (gate)
                 {
                     findingBluetooth = false;
-                    if (enabled && !disposed && generation == forGeneration)
+                    if (enabled && !disposed)
                     {
+                        // Discovery has no pulse state. A live connection can be
+                        // reused if feedback was switched off and on meanwhile.
                         readyBluetooth = found;
                         found = null;
+                        if (readyBluetooth == null && generation != forGeneration) retryBluetoothAt = 0;
                     }
                     Monitor.PulseAll(gate);
                 }
                 CloseConnection(ref found);
             }
+        }
+
+        internal static string DescribeSendError(int error)
+        {
+            return error < 0 ? "0x" + error.ToString("X8") : error.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         private static int RemainingMs(PulseRequest request)
@@ -487,7 +498,26 @@ namespace SurfacePenPeek
                 if (featureLength < 9 || featureLength > 1020) return false;
                 var table = new byte[featureLength];
                 table[0] = WaveformReport;
-                return HidD_GetFeature(device, table, table.Length) && TryParseWaveforms(table, out opening, out closing);
+                return ReadFeatureWithDeadline(() => HidD_GetFeature(device, table, table.Length), 1200) &&
+                       TryParseWaveforms(table, out opening, out closing);
+            }
+
+            // Only run this on the dedicated discovery thread. Drain the timer before
+            // returning so cancellation cannot reach the next device's operation.
+            internal static bool ReadFeatureWithDeadline(Func<bool> read, int milliseconds)
+            {
+                const uint cancelSynchronousIoAccess = 1;
+                using (var thread = OpenThread(cancelSynchronousIoAccess, false, GetCurrentThreadId()))
+                using (var drained = new ManualResetEvent(false))
+                {
+                    if (thread.IsInvalid) return false;
+                    var timer = new Timer(_ => CancelSynchronousIo(thread), null, milliseconds, 100);
+                    try { return read(); }
+                    finally
+                    {
+                        if (timer.Dispose(drained)) drained.WaitOne();
+                    }
+                }
             }
 
             internal static bool TryParseWaveforms(byte[] table, out byte opening, out byte closing)
@@ -526,6 +556,7 @@ namespace SurfacePenPeek
                         if (write.Wait(timeoutMs)) { error = 0; return true; }
                         write.ContinueWith(failed => Debug.WriteLine(failed.Exception), CancellationToken.None,
                             TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                        // The Framework uses CancelIoEx for the specific overlapped write.
                         cancellation.Cancel();
                         error = 1460; // ERROR_TIMEOUT
                         return false;
@@ -536,6 +567,13 @@ namespace SurfacePenPeek
             }
 
             public void Dispose() { output.Dispose(); }
+
+            [DllImport("kernel32.dll")]
+            private static extern uint GetCurrentThreadId();
+            [DllImport("kernel32.dll")]
+            private static extern SafeWaitHandle OpenThread(uint access, bool inherit, uint threadId);
+            [DllImport("kernel32.dll")]
+            private static extern bool CancelSynchronousIo(SafeWaitHandle thread);
 
             [StructLayout(LayoutKind.Sequential)]
             private struct DevicePropertyKey

@@ -1,6 +1,7 @@
 param(
     [switch]$Tests,
-    [string]$SevenZipDirectory = (Join-Path $PSScriptRoot 'tools\7-Zip')
+    [string]$SevenZipDirectory = (Join-Path $PSScriptRoot 'tools\7-Zip'),
+    [string]$PrivateSearchDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,12 +39,16 @@ try {
         if ($actual -ne $hash) { throw "7-Zip SHA-256 validation failed for '$name'." }
     }
 
-    & (Join-Path $PSScriptRoot 'build.ps1') -OutputDirectory $stage -Tests:$Tests | Out-Host
+    & (Join-Path $PSScriptRoot 'build.ps1') -OutputDirectory $stage -Tests:$Tests -PrivateSearchDirectory $PrivateSearchDirectory | Out-Host
     foreach ($name in @('README.md','LICENSE','THIRD-PARTY-NOTICES.txt')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
     }
+    if ($PrivateSearchDirectory) {
+        Copy-Item -LiteralPath (Join-Path $PrivateSearchDirectory 'README.md') -Destination (Join-Path $stage 'PRIVATE-README.md')
+    }
     $version = [version](Get-Item -LiteralPath (Join-Path $stage 'SurfacePenPeek.exe')).VersionInfo.FileVersion
-    $output = Join-Path $release "SurfacePenPeek-$($version.ToString(3))-Windows-x64.zip"
+    $editionSuffix = if ($PrivateSearchDirectory) { '-Private' } else { '' }
+    $output = Join-Path $release "SurfacePenPeek-$($version.ToString(3))${editionSuffix}-Windows-x64.zip"
     $temporaryZip = Join-Path $stage 'portable.zip'
     Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stage).FullName -DestinationPath $temporaryZip
     Move-Item -LiteralPath $temporaryZip -Destination $output -Force

@@ -21,7 +21,11 @@ namespace SurfacePenPeek
         {
             var settings = new HoverSettings();
             string[] lines;
-            try { lines = File.ReadAllLines(path); }
+            try
+            {
+                SurfacePenPeek.SettingsFile.VerifyPath(path);
+                lines = File.ReadAllLines(path);
+            }
             catch (IOException) { return settings; }
             catch (UnauthorizedAccessException) { return settings; }
 
@@ -53,17 +57,13 @@ namespace SurfacePenPeek
 
         internal void Save(string path)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temporary = path + ".new";
-            File.WriteAllLines(temporary, new[] {
+            SurfacePenPeek.SettingsFile.WriteLines(path, new[] {
                 "HoverDelayMs=" + Delay.ToString(CultureInfo.InvariantCulture), "Haptics=" + Haptics,
                 "AutoClose=" + ((int)AutoClose).ToString(CultureInfo.InvariantCulture),
                 "CloseRetainedOnFocusLoss=" + CloseRetainedOnFocusLoss,
                 "OpeningStrength=" + OpeningStrength.ToString(CultureInfo.InvariantCulture),
                 "ClosingStrength=" + ClosingStrength.ToString(CultureInfo.InvariantCulture)
             });
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
         }
 
         private static int ClampStrength(int strength) { return Math.Max(0, Math.Min(MaximumStrength, strength)); }

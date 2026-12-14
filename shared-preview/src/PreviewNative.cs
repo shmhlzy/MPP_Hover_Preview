@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace TrackpadForceClick
 {
@@ -16,6 +17,22 @@ namespace TrackpadForceClick
         }
 
         [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
+
+        [DllImport("kernel32.dll")] private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, int process);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(SafeWaitHandle process, uint flags, StringBuilder image, ref int length);
+
+        internal static string ProcessImage(int pid)
+        {
+            const uint queryLimitedInformation = 0x1000;
+            using (var process = OpenProcess(queryLimitedInformation, false, pid))
+            {
+                if (process.IsInvalid) return null;
+                var image = new StringBuilder(32768);
+                int length = image.Capacity;
+                return QueryFullProcessImageName(process, 0, image, ref length) ? image.ToString() : null;
+            }
+        }
 
         internal static bool HasTextInputFocus(IntPtr root, IntPtr within = default(IntPtr))
         {

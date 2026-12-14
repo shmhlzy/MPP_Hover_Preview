@@ -12,7 +12,7 @@ namespace TrackpadForceClick
         private static readonly object CustomPeekPathLock = new object();
         private static string customPeekPath;
         private static int customPeekPathCheckedAt;
-        private static bool hasCustomPeekPathResult;
+        private static bool hasCustomPeekPathResult, refreshingCustomPath;
 
         private static bool IsDesktopWindow(IntPtr window)
         {
@@ -195,7 +195,9 @@ namespace TrackpadForceClick
                 foreground != root && !(desktop && IsDesktopWindow(foreground))) return null;
             PreviewTarget target = desktop ? DesktopItemSurface(point, hit, root, foregroundAtDown) :
                 type == "CabinetWClass" || type == "ExploreWClass" ? ExplorerItemSurface(point, hit, root, foregroundAtDown) : null;
-            if (type == CommonDialogClass && (foreground == root || foreground == coveringWindow))
+            if (target == null && (foreground == root || foreground == coveringWindow))
+                target = SearchResultSelection.Surface(point, hit, root, foregroundAtDown);
+            if (target == null && type == CommonDialogClass && (foreground == root || foreground == coveringWindow))
                 target = CommonPickerItemSurface(point, hit, root, foregroundAtDown);
             if (target == null && (type == "CabinetWClass" || type == "ExploreWClass"))
             {
@@ -210,7 +212,7 @@ namespace TrackpadForceClick
 
         internal static PreviewSession OpenHover(Point point, Func<Point?> currentPosition, Action<string> status,
             Action onOpening, Action beforeOpening = null, IntPtr coveringRetainedWindow = default(IntPtr),
-            IntPtr retainedPickerDialog = default(IntPtr))
+            IntPtr retainedListWindow = default(IntPtr))
         {
             if (currentPosition == null) throw new ArgumentNullException("currentPosition");
             IntPtr hit = Native.WindowFromPhysicalPoint(point);
@@ -227,35 +229,38 @@ namespace TrackpadForceClick
                 target = CommonPickerItemSurface(point, hit, root, foreground);
             else if (cls == "CabinetWClass" || cls == "ExploreWClass")
                 target = ExplorerItemSurface(point, hit, root, IntPtr.Zero);
-            else target = DesktopItemSurface(point, hit, root, IntPtr.Zero);
+            else target = SearchResultSelection.Surface(point, hit, root, foreground) ??
+                          DesktopItemSurface(point, hit, root, IntPtr.Zero);
             if (target == null) return null;
-            if (target.CommonPicker)
+            if (target.CommonPicker || target.Search != SearchSource.None)
             {
                 // A retained preview may own focus while the pen moves to a new
-                // row in its originating dialog. Other background dialogs remain inactive.
-                target.HoverPickerRetainedWindow = retainedPickerDialog == target.Foreground ? coveringRetainedWindow : IntPtr.Zero;
-                if (!PickerHoverForegroundMatches(target, foreground) || PreviewModifierHeld()) return null;
+                // row in its originating file dialog or search window.
+                target.HoverListRetainedWindow = retainedListWindow == target.Foreground ? coveringRetainedWindow : IntPtr.Zero;
+                if (!ListHoverForegroundMatches(target, foreground) || PreviewModifierHeld()) return null;
             }
             target.HoverPosition = currentPosition;
             return PreviewSession.Resolve(target, null, null, status, onOpening, beforeOpening);
         }
 
-        private static bool PickerHoverForegroundMatches(PreviewTarget target, IntPtr foreground)
+        private static bool ListHoverForegroundMatches(PreviewTarget target, IntPtr foreground)
         {
             return Native.IsWindowVisible(target.Foreground) && (foreground == target.Foreground ||
-                (foreground != IntPtr.Zero && foreground == target.HoverPickerRetainedWindow && Native.IsWindowVisible(foreground)));
+                (foreground != IntPtr.Zero && foreground == target.HoverListRetainedWindow && Native.IsWindowVisible(foreground)));
         }
 
         internal static bool HoverSurfaceContains(PreviewTarget target, Point point)
         {
             IntPtr foreground = Native.GetForegroundWindow();
-            if (target.CommonPicker && (!PickerHoverForegroundMatches(target, foreground) || PreviewModifierHeld())) return false;
+            if ((target.CommonPicker || target.Search != SearchSource.None) &&
+                (!ListHoverForegroundMatches(target, foreground) || PreviewModifierHeld())) return false;
             IntPtr hit = Native.WindowFromPhysicalPoint(point);
             IntPtr root = Native.GetAncestor(hit, 2);
-            if (root != IntPtr.Zero && (root == target.CoveringRetainedWindow || root == target.HoverPickerRetainedWindow))
+            if (root != IntPtr.Zero && (root == target.CoveringRetainedWindow || root == target.HoverListRetainedWindow))
             {
                 var covered = CaptureBehindRetainedPreview(point, root, foreground);
                 return covered != null && covered.Foreground == target.Foreground && covered.CommonPicker == target.CommonPicker &&
+                    covered.Search == target.Search && covered.SearchPid == target.SearchPid &&
                     (target.Desktop ? covered.Hit == target.Hit : covered.ShellView == target.ShellView);
             }
             if (root != target.Foreground) return false;
@@ -264,6 +269,9 @@ namespace TrackpadForceClick
                 var picker = CommonPickerItemSurface(point, hit, root, foreground);
                 return picker != null && picker.ShellView == target.ShellView;
             }
+            if (target.Search != SearchSource.None)
+                return hit == target.ShellView && Native.OwnedBy(root, target.SearchPid) &&
+                       Native.OwnedBy(hit, target.SearchPid) && Native.IsWindowVisible(hit);
             if (target.Desktop) return hit == target.Hit;
             return target.ShellView != IntPtr.Zero && Native.IsWindowVisible(target.ShellView) &&
                 (hit == target.ShellView || Native.IsChild(target.ShellView, hit));
@@ -321,9 +329,29 @@ namespace TrackpadForceClick
             {
                 if (hasCustomPeekPathResult && unchecked((uint)(Environment.TickCount - customPeekPathCheckedAt)) < 3000)
                     return customPeekPath;
-                customPeekPath = FindCustomPeekPath();
-                customPeekPathCheckedAt = Environment.TickCount;
-                hasCustomPeekPathResult = true;
+                if (!hasCustomPeekPathResult)
+                {
+                    // Preserve first-use discovery for nonstandard installations. Refresh off the UI thread thereafter.
+                    customPeekPath = FindCustomPeekPath();
+                    customPeekPathCheckedAt = Environment.TickCount;
+                    hasCustomPeekPathResult = true;
+                }
+                else if (!refreshingCustomPath)
+                {
+                    refreshingCustomPath = true;
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                        string path = null;
+                        try { path = FindCustomPeekPath(); }
+                        catch (Exception ex) { Debug.WriteLine(ex); }
+                        lock (CustomPeekPathLock)
+                        {
+                            customPeekPath = path;
+                            customPeekPathCheckedAt = Environment.TickCount;
+                            hasCustomPeekPathResult = true;
+                            refreshingCustomPath = false;
+                        }
+                    });
+                }
                 return customPeekPath;
             }
         }
@@ -362,7 +390,7 @@ namespace TrackpadForceClick
             Action onOpening, Action beforeOpening = null)
         {
             if (target == null) return null;
-            return PreviewSession.Resolve(target, prepared, target.CommonPicker ? null : PeekPath(), status, onOpening, beforeOpening);
+            return PreviewSession.Resolve(target, prepared, target.CommonPicker || target.Search != SearchSource.None ? null : PeekPath(), status, onOpening, beforeOpening);
         }
 
         internal static PreviewSession OpenFileForTest(string absolutePath, string peekExe, Action<string> status)
