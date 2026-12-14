@@ -84,6 +84,15 @@ namespace TrackpadForceClick
             test(LocalPreviewCad.DwgFailureReason(LocalPreviewIssue.NetworkTimeout)=="网络读取超时" &&
                 LocalPreviewCad.DwgFailureReason(LocalPreviewIssue.NetworkUnavailable)=="网络位置不可用", "DWG network reasons");
 
+            if (!LocalPreviewDwg.CanRender)
+            {
+                var blocked = LocalPreviewDwg.Read("fixture.dwg", CancellationToken.None);
+                test(blocked.Issue == LocalPreviewIssue.DwgRenderRestricted && blocked.Image == null,
+                    "an elevated run must decline the DWG raster worker");
+                Console.WriteLine("Verified DWG raster restriction for an elevated run.");
+                return count;
+            }
+
             // Write a real DWG with an authored model-space view and an outlying object.
             // No original customer file is used by the automated tests.
             string path = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N")+".dwg");
@@ -100,7 +109,8 @@ namespace TrackpadForceClick
                 ACadSharp.IO.DwgWriter.Write(path,doc);
                 var loaded=ReadCad(path);
                 test(loaded.CadFooter!=null && loaded.CadFooter.StartsWith("保存视图") && HasCadLines(loaded.PageImage) &&
-                    loaded.PageImage.PixelWidth==1800 && loaded.PageImage.PixelHeight==900,"DWG worker uses the saved model view");
+                    loaded.PageImage.PixelWidth==1800 && loaded.PageImage.PixelHeight==900,
+                    "DWG worker uses the saved model view (" + loaded.Issue + ", " + loaded.CadFooter + ")");
             }
             finally { if (File.Exists(path)) File.Delete(path); }
             return count;
