@@ -52,6 +52,12 @@ namespace SurfacePenPeek
                     LocalPreviewChecks.SearchSmoke(args[1], args[2]);
                     return 0;
                 }
+                if (args.Length == 2 && args[0] == "--image-limit-smoke")
+                {
+                    LocalPreviewChecks.ImageLimitSmoke(Path.GetFullPath(args[1]), CheckImageHover);
+                    Console.WriteLine("SurfacePenPeek image hover: {0} checks passed.", passed);
+                    return 0;
+                }
                 if (args.Length == 1 && args[0] == "--haptic-io-smoke")
                 {
                     CheckHapticReadDeadline();
@@ -96,9 +102,7 @@ namespace SurfacePenPeek
                     "the DWG worker keeps parser and local rendering errors distinct from network failures");
                 passed += LocalPreviewChecks.RunCadViews();
                 passed += LocalPreviewChecks.RunSearchLists();
-#if PRIVATE_SEARCH_PROGRAMS
-                passed += LocalPreviewChecks.RunCustomSearchPrograms();
-#endif
+                passed += LocalPreviewChecks.RunImageLimits();
                 passed += LocalPreviewChecks.RunVisio();
                 bool hoverFormats = args.Length == 2 && args[0] == "--hover-formats-smoke";
                 passed += LocalPreviewChecks.RunTemplates(hoverFormats ? (Action<string>)CheckRenderedHover : null);
@@ -651,6 +655,15 @@ namespace SurfacePenPeek
                 Expect(session.WindowHandle == handle && session.ProcessId == 0, "the retained hover uses the original preview window");
             });
             Console.WriteLine("Verified hover for " + Path.GetExtension(file));
+        }
+
+        private static void CheckImageHover(string file, Func<DependencyObject, bool> ready)
+        {
+            CheckRetainedHover(file, (session, window, root) => {
+                WaitForPreview(() => ready(root), "image preview for " + Path.GetFileName(file));
+                Expect(session.WindowHandle == window && session.ProcessId == 0,
+                    "image content or its size notice appears in the original hover window");
+            });
         }
 
         private static void CheckRetainedHover(string file, Action<PreviewSession, IntPtr, DependencyObject> verify)

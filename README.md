@@ -4,7 +4,7 @@
 
 给邮件加附件时，如果几份 PDF 报价单的名字只差一个日期，就在「打开」窗口里挨个看一眼首页，找到要发的那份再点「打开」。
 
-**[下载 1.0.0 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.0/SurfacePenPeek-1.0.0-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.0) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
+**[下载 1.0.1 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.1/SurfacePenPeek-1.0.1-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.1) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
 
 ## 第一次用
 
@@ -42,7 +42,7 @@
 
 | 文件 | 预览内容 |
 | --- | --- |
-| 图片、相机 RAW | 有缩略图时会先显示，再换成清晰图。部分格式需要相应的 Windows 解码器。 |
+| 图片、相机 RAW | 可以预览约 2 亿像素的照片。部分格式需要相应的 Windows 解码器。超限的 RAW 也可以尝试查看相机保存的内嵌图。 |
 | PDF | 先看首页，保留窗口后可以翻页。 |
 | Word、PowerPoint | Word 显示首页，PowerPoint 显示第一张可见幻灯片和演讲者备注。两者都支持模板和 Office 97–2003 文件。 |
 | Excel | 显示首张可见工作表的前 60 行、12 列，可以选中并复制单元格。也支持模板和旧版 `.xls`。 |
@@ -51,6 +51,15 @@
 | TXT、日志、代码、RTF 和网页 | 查看文字或带基本排版的正文。HTML 和 MHTML 会离线显示可读取的图片。 |
 | ZIP、7z、RAR、TAR 等压缩包 | 展开目录，查看里面有哪些文件。 |
 | 文件夹和其他文件 | 查看缩略图、类型、大小、修改时间等信息。 |
+
+<details>
+<summary>照片多大能预览？「仅显示内嵌图」是什么意思？</summary>
+
+单张图片最多 **2.56 亿像素**，文件大小最多 **100 MB（100,000,000 字节）**。例如 16,320 × 12,240 的照片约有 2 亿像素，只要文件在 100 MB 以内，就可以尝试预览。超过限制时，窗口会提示「图片过大」，并写明是像素太多还是文件太大。
+
+不少相机会在 RAW 原片里另存一张 JPEG。即使原片超出限制，只要这张 JPEG 可以读取、大小不超过 24 MiB 且像素数不超过 8,000 万，预览窗仍能显示它。看到「仅显示内嵌图」时，底栏标出的原图尺寸指的是 RAW 原片。
+
+</details>
 
 <details>
 <summary>支持哪些 Office 和 Visio 模板？</summary>
@@ -120,6 +129,6 @@ DWG 和 DWT 通常带一张小图。程序先显示这张小图，等重绘完�
 
 ## 许可证与致谢
 
-项目采用 [MIT 许可证](LICENSE)。预览代码放在 [shared-preview](shared-preview)，基于 [TrackpadForceClick 2.6.2](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows/releases/tag/v2.6.2)。图像预览部分参考了 Microsoft PowerToys Peek。相关授权见[第三方声明](THIRD-PARTY-NOTICES.txt)和 [CAD 组件授权声明](CAD-DEPENDENCIES.txt)。
+项目采用 [MIT 许可证](LICENSE)。预览代码放在 [shared-preview](shared-preview)，基于 [TrackpadForceClick 2.6.3](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows/releases/tag/v2.6.3)。图像预览部分参考了 Microsoft PowerToys Peek。相关授权见[第三方声明](THIRD-PARTY-NOTICES.txt)和 [CAD 组件授权声明](CAD-DEPENDENCIES.txt)。
 
 程序通过 [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input) 读取内置笔的悬停和触屏状态。触感实现参考了微软的 [Slim Pen 2 开发说明](https://learn.microsoft.com/en-us/surface/surface-slim-pen2-haptics-dev-notes)、[HID 笔触感规范](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/haptic-pen-implementation-guide)和 [Slim Pen Tool](https://github.com/stephenlwaldron/windows-slim-pen-2-tool)。

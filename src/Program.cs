@@ -10,26 +10,18 @@ using TrackpadForceClick;
 using Timer = System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("Surface Pen Peek")]
-#if PRIVATE_SEARCH_PROGRAMS
-[assembly: AssemblyProduct("Surface Pen Peek (Private)")]
-#else
 [assembly: AssemblyProduct("Surface Pen Peek")]
-#endif
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SurfacePenPeek
 {
     internal static class Program
     {
-#if PRIVATE_SEARCH_PROGRAMS
-        internal const string Title = "Surface 笔悬停预览（非公开版）";
-#else
         internal const string Title = "Surface 笔悬停预览";
-#endif
 
         [STAThread]
         private static void Main(string[] args)
@@ -57,9 +49,6 @@ namespace SurfacePenPeek
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-#if PRIVATE_SEARCH_PROGRAMS
-                    CustomSearchPrograms.Load();
-#endif
                     using (var panel = new SettingsPanel(SettingsActivation.Message))
                     using (var context = new ApplicationContext())
                     {
@@ -173,11 +162,6 @@ namespace SurfacePenPeek
             quit.Click += delegate { ExitProgram(); };
             var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
             actions.Controls.AddRange(new Control[] { check, quit });
-#if PRIVATE_SEARCH_PROGRAMS
-            var searchPrograms = new Button { Text = "自定义搜索程序…", AutoSize = true };
-            searchPrograms.Click += delegate { CustomSearchPrograms.Edit(this); };
-            actions.Controls.Add(searchPrograms);
-#endif
             AddRow(layout, actions, 0, 4);
             startup.Text = "登录 Windows 后自动启动";
             startup.Click += delegate { SetStartup(); };

@@ -9,13 +9,7 @@ using UiaRect = System.Windows.Rect;
 
 namespace TrackpadForceClick
 {
-    internal enum SearchSource
-    {
-        None, Everything,
-#if PRIVATE_SEARCH_PROGRAMS
-        Custom
-#endif
-    }
+    internal enum SearchSource { None, Everything }
 
     // Search results belong to a particular window. A second SDK query can have
     // a different filter, order or database, even if the visible text is identical.
@@ -27,18 +21,12 @@ namespace TrackpadForceClick
 
         private static bool IsNativeList(string type)
         {
-            return type.Equals("SysListView32", IgnoreCase) ||
-                   type.StartsWith("WindowsForms10.SysListView32.", IgnoreCase);
+            return type.Equals("SysListView32", IgnoreCase);
         }
 
         internal static bool IsList(string type)
         {
-            if (type.Equals("SysListView32", IgnoreCase) || type.Equals("EVERYTHING_LISTVIEW", IgnoreCase)) return true;
-#if PRIVATE_SEARCH_PROGRAMS
-            return CustomSearchPrograms.IsCompatibleList(type);
-#else
-            return false;
-#endif
+            return IsNativeList(type) || type.Equals("EVERYTHING_LISTVIEW", IgnoreCase);
         }
 
         internal static SearchSource Identify(string executable, string windowClass)
@@ -48,9 +36,6 @@ namespace TrackpadForceClick
             if ((name.Equals("Everything", IgnoreCase) || name.Equals("Everything64", IgnoreCase) ||
                 name.Equals("Everything32", IgnoreCase)) && (windowClass.Equals("EVERYTHING", IgnoreCase) ||
                 windowClass.StartsWith("EVERYTHING_(", IgnoreCase))) return SearchSource.Everything;
-#if PRIVATE_SEARCH_PROGRAMS
-            if (CustomSearchPrograms.MatchesExecutable(Path.GetFileName(executable))) return SearchSource.Custom;
-#endif
             return SearchSource.None;
         }
 
