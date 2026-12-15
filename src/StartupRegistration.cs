@@ -38,6 +38,8 @@ namespace SurfacePenPeek
 
         internal static void Write(string executablePath, bool enabled, string key = RunKey)
         {
+            if (Read(executablePath, key) == StartupState.OtherPath)
+                throw new IOException("同名启动项不属于当前便携包，请按 README.md 手动核对。");
             if (!enabled)
             {
                 using (var run = Registry.CurrentUser.OpenSubKey(key, true))

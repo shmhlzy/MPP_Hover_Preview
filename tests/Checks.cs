@@ -414,7 +414,47 @@ namespace SurfacePenPeek
                 using (var fixture = Registry.CurrentUser.OpenSubKey(key, true))
                     fixture.SetValue("SurfacePenPeek", "\"" + app + "\" --tray", RegistryValueKind.ExpandString);
                 Expect(StartupRegistration.Read(app, key) == StartupState.OtherPath, "an expandable registry command is distinct");
-                StartupRegistration.Write(app, false, key);
+                bool preserved = false;
+                try { StartupRegistration.Write(app, false, key); } catch (IOException) { preserved = true; }
+                Expect(preserved && StartupRegistration.Read(app, key) == StartupState.OtherPath, "preserve unknown registration");
+                using (var fixture = Registry.CurrentUser.OpenSubKey(key, true))
+                    fixture.DeleteValue("SurfacePenPeek");
+                StartupRegistration.Write(app, true, key);
+                string stateKey = key + ".State";
+                try
+                {
+                    using (var approved = Registry.CurrentUser.CreateSubKey(stateKey))
+                    {
+                        approved.SetValue("SurfacePenPeek", new byte[] { 2, 0, 0, 0 }, RegistryValueKind.Binary);
+                        approved.SetValue("Neighbor", "keep");
+                    }
+                    bool rejectedForeign = false;
+                    try { StartupCleanup.Remove(Path.ChangeExtension(app, ".old"), key, message => true); }
+                    catch (IOException) { rejectedForeign = true; }
+                    Expect(rejectedForeign && StartupRegistration.Read(app, key) == StartupState.Enabled, "preserve another package");
+                    Expect(!StartupCleanup.Remove(app, key, message => false) && StartupRegistration.Read(app, key) == StartupState.Enabled, "cancel before changes");
+                    bool changed = false;
+                    try
+                    {
+                        StartupCleanup.Remove(app, key, delegate(string message) {
+                            using (var approved = Registry.CurrentUser.OpenSubKey(stateKey, true))
+                                approved.SetValue("SurfacePenPeek", new byte[] { 3, 0, 0, 0 }, RegistryValueKind.Binary);
+                            return true;
+                        });
+                    }
+                    catch (IOException) { changed = true; }
+                    Expect(changed && StartupRegistration.Read(app, key) == StartupState.Enabled, "recheck the approved state");
+                    Expect(StartupCleanup.Remove(app, key, message => message.Contains(app)), "remove matching package");
+                    using (var approved = Registry.CurrentUser.OpenSubKey(stateKey, true))
+                    {
+                        Expect(approved.GetValue("SurfacePenPeek") == null &&
+                            (string)approved.GetValue("Neighbor") == "keep", "only matching state removed");
+                        approved.SetValue("SurfacePenPeek", new byte[] { 2, 0, 0, 0 }, RegistryValueKind.Binary);
+                        Expect(!StartupCleanup.Remove(app, key, message => true) &&
+                            approved.GetValue("SurfacePenPeek") != null, "orphan status stays");
+                    }
+                }
+                finally { Registry.CurrentUser.DeleteSubKey(stateKey, false); }
                 Expect(StartupRegistration.Read(app, key) == StartupState.Disabled, "startup value can be removed");
             }
             finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }

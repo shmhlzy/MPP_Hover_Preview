@@ -4,7 +4,9 @@
 
 给邮件加附件时，如果几份 PDF 报价单的名字只差一个日期，就在「打开」窗口里挨个看一眼首页，找到要发的那份再点「打开」。
 
-**[下载 1.0.1 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.1/SurfacePenPeek-1.0.1-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.1) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
+**[下载 1.0.2 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.2/SurfacePenPeek-1.0.2-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.2) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
+
+[怎么升级、移动或卸载？](#cleanup) · [旧文件夹已经删了怎么办？](#manual-cleanup)
 
 ## 第一次用
 
@@ -12,7 +14,7 @@
 2. 打开资源管理器，把笔尖靠近屏幕，悬在一张图片或一份 PDF 上方。默认停留 **450 毫秒**就会弹出预览。觉得太快或太慢，可以在设置里把「悬停触发时间」调到 150 至 2,000 毫秒之间。
 3. 关掉设置窗口后，程序会留在系统托盘。单击托盘图标可重新打开设置，右键单击可暂停预览或退出程序。
 
-**从旧版升级**时，先从托盘退出旧版，再解压并运行新版。设置保存在 `%LOCALAPPDATA%\SurfacePenPeek\settings.txt`，换文件夹也能沿用。如果你开了「登录 Windows 后自动启动」，换目录后请取消勾选再重新勾选一次，让 Windows 启动新版。
+**从旧版升级**时，先在托盘菜单里退出程序，再把新版完整解压到原目录。笔的设置保存在 `%LOCALAPPDATA%\SurfacePenPeek\settings.txt`，换文件夹也能沿用。启用过登录自启的话，换位置前请先[移除原来的启动项](#cleanup)。
 
 ## 我的笔能用吗？
 
@@ -77,6 +79,32 @@ DWG 和 DWT 通常带一张小图。程序先显示这张小图，等重绘完�
 高清重绘适用于普通权限下不超过 128 MiB 的 DWG 和 DWT。图纸太大、重绘失败或以管理员身份运行时，仍可查看已有的缩略图或文件属性。
 
 </details>
+
+<a id="cleanup"></a>
+## 升级、移动或卸载
+
+**只想在原位置升级？** 先从托盘退出，把新版完整解压到原文件夹。只要 `SurfacePenPeek.exe` 的完整路径和文件名没变，普通登录自启就能沿用，不用每次移除。
+
+**准备换目录或删掉程序？** 登录启动项存在 Windows 里，直接删除文件夹会把它留在原地。如果开过自启，建议按下面的顺序操作。
+
+1. 单击托盘图标打开设置，点「登录 Windows 后自动启动」旁的 **移除启动项…**。没有连接手写笔也可以操作。
+2. 核对弹窗里的程序路径。如果是要移走的那一份，点「是」。程序会移除当前账户中指向这个 EXE 的登录命令及配套启动状态，再复查一次。清理只影响登录启动。悬停时间、收起方式和振动设置都会保留。
+3. 从托盘退出，再移动或删除文件夹。移动后从新位置打开程序。需要自启时，重新勾选「登录 Windows 后自动启动」，立即生效。
+
+也可以按住 **Shift** 双击 `SurfacePenPeek.exe`，或在程序目录运行 `.\SurfacePenPeek.exe --cleanup`，直接进入移除流程。只检查当前这一份。其他目录的同名命令、无法识别的记录和单独留下的启动状态都不会自动删除。
+
+旧版没有「移除启动项」按钮时，可以在原目录运行旧版，取消勾选「登录 Windows 后自动启动」，再从托盘退出。原程序已经删掉时，按下面的步骤手动核对。
+
+<a id="manual-cleanup"></a>
+### 旧文件夹已经删了，任务管理器还有一项？
+
+`SurfacePenPeek` 只使用普通登录启动，不会创建管理员计划任务，也不会在 Program Files 里存放启动副本。只需核对以下两处。改注册表前，可以先选中相关键，用「文件」→「导出」备份。
+
+1. 按 Win + R，输入 `regedit`。打开 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`。在右侧找 `SurfacePenPeek`，数据应类似 `"D:\旧目录\SurfacePenPeek.exe" --tray`。仅在确认路径已经不用时，删除右侧这一条值。**不要删除整个 Run 键，也不要动还在使用的路径。**
+2. 如果对应的登录命令已经不存在，打开 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`。有同名旧状态时，只删除右侧的 `SurfacePenPeek`。这条状态记录本身不会运行程序。
+3. 重新打开任务管理器的「启动应用」核对。点「禁用」只会停用启动项。要是自己在 `shell:startup` 里放过快捷方式，再检查一次它指向的路径。
+
+如果连悬停和振动偏好也想清掉，请在退出程序后打开 `%LOCALAPPDATA%\SurfacePenPeek`，备份或删除 `settings.txt`。同一个 Windows 账户里的多个版本共用这份设置。
 
 ## 常见问题
 

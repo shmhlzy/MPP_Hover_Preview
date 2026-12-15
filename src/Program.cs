@@ -12,9 +12,9 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: AssemblyTitle("Surface Pen Peek")]
 [assembly: AssemblyProduct("Surface Pen Peek")]
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SurfacePenPeek
@@ -28,6 +28,13 @@ namespace SurfacePenPeek
         {
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
             if (LocalPreviewDwg.RunWorkerIfRequested(args)) return;
+            if ((args.Length == 1 && args[0] == "--cleanup") ||
+                (args.Length == 0 && (Control.ModifierKeys & Keys.Shift) != 0))
+            {
+                Application.EnableVisualStyles();
+                StartupCleanup.Show(null, Application.ExecutablePath);
+                return;
+            }
             bool trayOnly = Array.IndexOf(args, StartupRegistration.TrayArgument) >= 0;
             bool primary;
             Mutex mutex;
@@ -165,7 +172,23 @@ namespace SurfacePenPeek
             AddRow(layout, actions, 0, 4);
             startup.Text = "登录 Windows 后自动启动";
             startup.Click += delegate { SetStartup(); };
-            AddRow(layout, startup, 0, 9);
+            var remove = new Button { Name = "RemoveStartup", AutoSize = true, Text = "移除启动项…" };
+            remove.Click += delegate {
+                StartupCleanup.Show(this, Application.ExecutablePath);
+                ReadStartup();
+            };
+            startup.Margin = new Padding(0, 6, 14, 3);
+            var loginRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
+            loginRow.Controls.AddRange(new Control[] { startup, remove });
+            AddRow(layout, loginRow, 0, 3);
+            var warning = NewLabel("启用自启后直接移动或删除会留下启动项。请先移除，再退出托盘。旧版清理见 README.md。");
+            warning.ForeColor = SystemColors.GrayText;
+            warning.Dock = DockStyle.Top;
+            layout.ClientSizeChanged += delegate {
+                warning.MaximumSize = new Size(Math.Max(180, layout.ClientSize.Width - layout.Padding.Horizontal - 8), 0);
+            };
+            warning.MaximumSize = new Size(448, 0);
+            AddRow(layout, warning, 0, 9);
 
             TableLayoutPanel dismissOptions;
             var dismissGroup = NewGroup("自动收起预览", out dismissOptions);
@@ -306,12 +329,12 @@ namespace SurfacePenPeek
             try
             {
                 var state = StartupRegistration.Read(Application.ExecutablePath);
-                startup.Enabled = true;
-                startup.Checked = state != StartupState.Disabled;
+                startup.Enabled = state != StartupState.OtherPath;
+                startup.Checked = state == StartupState.Enabled;
                 startup.Text = state == StartupState.OtherPath
-                    ? "登录 Windows 后自动启动（记录需更新）" : "登录 Windows 后自动启动";
+                    ? "登录启动项指向其他位置" : "登录 Windows 后自动启动";
                 startup.AccessibleDescription = state == StartupState.OtherPath
-                    ? "取消勾选后重新勾选，可改为启动当前副本" : null;
+                    ? "请按 README.md 手动核对其他位置的启动项" : null;
             }
             catch (Exception error)
             {
