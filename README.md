@@ -4,9 +4,27 @@
 
 给邮件加附件时，如果几份 PDF 报价单的名字只差一个日期，就在「打开」窗口里挨个看一眼首页，找到要发的那份再点「打开」。
 
-**[下载 1.0.2 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.2/SurfacePenPeek-1.0.2-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.2) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
+**[下载 1.0.3 便携版（Windows x64）](https://github.com/shmhlzy/MPP_Hover_Preview/releases/download/v1.0.3/SurfacePenPeek-1.0.3-Windows-x64.zip)** · [这版更新了什么](https://github.com/shmhlzy/MPP_Hover_Preview/releases/tag/v1.0.3) · [所有版本](https://github.com/shmhlzy/MPP_Hover_Preview/releases)
 
 [怎么升级、移动或卸载？](#cleanup) · [旧文件夹已经删了怎么办？](#manual-cleanup)
+
+## 1.0.3 更新了什么？
+
+这个独立版同步了 [UnifiedPeek 0.5.5](https://github.com/shmhlzy/UnifiedPeek/releases/tag/v0.5.5) 的文件预览。仍然预览笔尖下的项目，不会为了预览改变选区。悬停等待时间、收起条件和笔触感设置继续沿用。
+
+- **Office 文档**　改进 Wingdings 系列符号、复选框、下拉选项和项目符号的显示。本机缺字时，部分 Word 和 PowerPoint 文件可以使用文档内嵌字体，不会把字体装进系统。复杂表单仍可能简化。
+- **大文件和图纸**　修复了 PowerPoint 细长图片的缩放问题，限制图片缓存和旧版 Excel 的重复读取。DWG 高清重绘会先核对组件。Visio 扩展图元交给单独的普通权限进程处理，失败时尽量保留已有的图片或文字。
+- **日常操作**　减少预览展开、收起时的拖慢和抖动。改进网络文件、压缩包目录、搜索结果和文件选择框的等待与取消。遇到同名项目或列表变化时，无法核实目标就放弃这次预览。
+
+### 怎么切换到 PowerToys Peek？
+
+例如，取消勾选「笔抬出屏幕感应范围」，在文件上方悬停到预览出现，再把笔抬高。在资源管理器或桌面里，等内容加载完成，符合条件的窗口右下角会出现「用 PowerToys Peek 预览」。需要安装 PowerToys 并启用 Peek。
+
+普通图片、文档、音视频、压缩包、没有扩展名的文件和文件夹都可以尝试。点击后会再次核对原来的目标。确认 Peek 显示了该项，内置窗口才会收起。打开失败或约 8 秒仍未确认，可以在原窗口重试。
+
+只显示文件属性时也可以保留这个窗口。仅当普通属性窗口创建失败且来源和文件状态都能核实时，程序才尝试自动打开 Peek。系统文件选择框、Everything 搜索结果、虚拟项目、未完整下载的云文件，以及已知加密、损坏、超限或读取出错的项目，都不会交给 Peek。
+
+**权限说明**　仍只提供普通登录自启。建议用普通权限运行。手动以管理员身份运行时，仍停用外部 Peek、7-Zip 和 DWG 高清重绘，可用系统 tar 查看部分压缩包，图纸则尽量显示自带缩略图。
 
 ## 第一次用
 
@@ -157,6 +175,6 @@ DWG 和 DWT 通常带一张小图。程序先显示这张小图，等重绘完�
 
 ## 许可证与致谢
 
-项目采用 [MIT 许可证](LICENSE)。预览代码放在 [shared-preview](shared-preview)，基于 [TrackpadForceClick 2.6.3](https://github.com/shmhlzy/MagicTrackPad_ForceClick_on_Windows/releases/tag/v2.6.3)。图像预览部分参考了 Microsoft PowerToys Peek。相关授权见[第三方声明](THIRD-PARTY-NOTICES.txt)和 [CAD 组件授权声明](CAD-DEPENDENCIES.txt)。
+项目采用 [MIT 许可证](LICENSE)。预览代码放在 [shared-preview](shared-preview)，已同步到 [UnifiedPeek 0.5.5](https://github.com/shmhlzy/UnifiedPeek/releases/tag/v0.5.5)。图像预览部分参考了 Microsoft PowerToys Peek。相关授权见[第三方声明](THIRD-PARTY-NOTICES.txt)和 [CAD 组件授权声明](CAD-DEPENDENCIES.txt)。
 
 程序通过 [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input) 读取内置笔的悬停和触屏状态。触感实现参考了微软的 [Slim Pen 2 开发说明](https://learn.microsoft.com/en-us/surface/surface-slim-pen2-haptics-dev-notes)、[HID 笔触感规范](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/haptic-pen-implementation-guide)和 [Slim Pen Tool](https://github.com/stephenlwaldron/windows-slim-pen-2-tool)。

@@ -54,6 +54,8 @@ if ($Tests) {
     if ($LASTEXITCODE -ne 0) { throw 'Surface Pen Peek checks could not be compiled.' }
     Copy-Item -LiteralPath $appConfig -Destination "${checks}.config" -Force
     Copy-Item -LiteralPath $cadRuntime -Destination $obj -Force
+    & $checks --sync-preview
+    if ($LASTEXITCODE) { throw "Preview sync checks failed." }
     & $checks
     if ($LASTEXITCODE -ne 0) { throw 'Surface Pen Peek checks failed.' }
 }

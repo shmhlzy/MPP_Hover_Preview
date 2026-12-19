@@ -29,6 +29,35 @@ namespace SurfacePenPeek
         [STAThread]
         private static int Main(string[] args)
         {
+            TrackpadForceClick.StandalonePreview.RememberImage();
+            if (args.Length == 1 && args[0].EndsWith(".waitfixture", StringComparison.Ordinal) &&
+                System.IO.Path.GetFileName(args[0]).StartsWith("PreviewSync-test-", StringComparison.Ordinal))
+            { System.Threading.Thread.Sleep(12000); return 0; }
+            if (args.Length == 1 && args[0] == "--sync-preview")
+            {
+                try
+                {
+                    TrackpadForceClick.LocalPreviewChecks.FallbackRules();
+                    TrackpadForceClick.OfficeFormChecks.Run();
+                    TrackpadForceClick.PreviewSyncChecks.Run();
+                    TrackpadForceClick.PreviewSyncChecks.Metafile();
+                    return 0;
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
+            if (args.Length == 1 && (args[0] == "--peek-buttons" || args[0] == "--peek-handoff" || args[0] == "--peek-installed"))
+            {
+                try
+                {
+                    System.Windows.Forms.Application.EnableVisualStyles();
+                    if (args[0] == "--peek-buttons") TrackpadForceClick.LocalPreviewChecks.PeekMatrix();
+                    else TrackpadForceClick.LocalPreviewChecks.HandoffSmoke(args[0] == "--peek-installed");
+                    return 0;
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
+            if (TrackpadForceClick.DesktopPreviewWorker.RunIfRequested(args) ||
+                TrackpadForceClick.MetafilePreviewWorker.RunIfRequested(args)) return Environment.ExitCode;
             if (LocalPreviewPdf.RunWorkerIfRequested(args) || LocalPreviewDwg.RunWorkerIfRequested(args))
                 return Environment.ExitCode;
             try
@@ -551,7 +580,7 @@ namespace SurfacePenPeek
                 var details = LocalPreviewContent.ReadCloudDetails(unused, snapshot, CancellationToken.None);
                 var issue = state == CloudAvailability.CloudOnly ? LocalPreviewIssue.CloudOnly : LocalPreviewIssue.CloudIncomplete;
                 Expect(details.Kind == LocalPreviewKind.Details && details.Issue == issue && details.Icon != null &&
-                    details.PageImage == null && !details.OfferPeek, "cloud details display type artwork without content or a Peek action");
+                    details.PageImage == null && !PeekFallback.AllowsContent(details.Issue), "cloud details display type artwork without content or a Peek action");
                 Expect(Array.Exists(details.Details, row => row.Key == "大小" && row.Value == LocalPreviewContent.FormatSize(snapshot.Length)) &&
                     Array.Exists(details.Details, row => row.Key == "修改日期" && row.Value == modified.ToString("yyyy/MM/dd HH:mm:ss")),
                     "cloud size and modified date come from the snapshot even when the test path does not exist");
@@ -598,7 +627,7 @@ namespace SurfacePenPeek
                     "shared .vsdx routing is available in the Surface build");
                 var fallback = LocalPreviewContent.ReadFallbackDetails(damaged, CancellationToken.None);
                 Expect(fallback.Issue == LocalPreviewIssue.Damaged && fallback.Kind == LocalPreviewKind.Details &&
-                    !fallback.OfferPeek && fallback.Icon != null, "Surface links the shared Visio damage evidence and metadata artwork");
+                    !PeekFallback.AllowsContent(fallback.Issue) && fallback.Icon != null, "Surface links the shared Visio damage evidence and metadata artwork");
                 if (twoPageSample == null) return;
 
                 CheckRetainedHover(twoPageSample, delegate(PreviewSession session, IntPtr handle, DependencyObject root)

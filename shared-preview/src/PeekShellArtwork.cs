@@ -31,7 +31,7 @@ namespace TrackpadForceClick
             bool shortcut = string.Equals(extension, ".lnk", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(extension, ".url", StringComparison.OrdinalIgnoreCase);
             bool local = CanReadArt(path, attributes);
-            bool preferEmbedded = local && string.Equals(Path.GetFileName(path), "TrackpadForceClick.exe", StringComparison.OrdinalIgnoreCase);
+            bool preferEmbedded = local && string.Equals(Path.GetFileName(path), "SurfacePenPeek.exe", StringComparison.OrdinalIgnoreCase);
             BitmapSource thumbnail = local && !preferEmbedded ? ReadCachedArtwork(path) : null;
             if (thumbnail != null && !includeTypeName) return TrimTransparentMargins(thumbnail);
 
@@ -103,7 +103,7 @@ namespace TrackpadForceClick
         {
             // Offline, recall-on-open and recall-on-data-access placeholders.
             const uint recallFlags = 0x00001000 | 0x00040000 | 0x00400000;
-            if (((uint)attributes & recallFlags) != 0 || path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+            if (((uint)attributes & recallFlags) != 0 || PreviewNetwork.IsRemote(path)) return false;
             string root = Path.GetPathRoot(path);
             return !string.IsNullOrEmpty(root) && GetDriveType(root) != 4;
         }

@@ -12,9 +12,9 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: AssemblyTitle("Surface Pen Peek")]
 [assembly: AssemblyProduct("Surface Pen Peek")]
 [assembly: AssemblyDescription("Surface Slim Pen 2 悬停预览")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
-[assembly: AssemblyInformationalVersion("1.0.2")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyInformationalVersion("1.0.3")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SurfacePenPeek
@@ -26,6 +26,8 @@ namespace SurfacePenPeek
         [STAThread]
         private static void Main(string[] args)
         {
+            StandalonePreview.RememberImage();
+            if (DesktopPreviewWorker.RunIfRequested(args) || MetafilePreviewWorker.RunIfRequested(args)) return;
             if (LocalPreviewPdf.RunWorkerIfRequested(args)) return;
             if (LocalPreviewDwg.RunWorkerIfRequested(args)) return;
             if ((args.Length == 1 && args[0] == "--cleanup") ||

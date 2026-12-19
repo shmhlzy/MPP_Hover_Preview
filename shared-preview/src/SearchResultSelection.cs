@@ -46,9 +46,10 @@ namespace TrackpadForceClick
                 Native.GetAncestor(hit, 2) != root || !Native.IsWindowVisible(hit)) return null;
             uint pid;
             if (Native.GetWindowThreadProcessId(root, out pid) == 0 || !Native.OwnedBy(hit, (int)pid)) return null;
-            SearchSource source = Identify(Native.ProcessImage((int)pid), Native.ClassName(root));
+            string image = Native.ProcessImage((int)pid);
+            SearchSource source = Identify(image, Native.ClassName(root));
             if (source == SearchSource.None) return null;
-            return new PreviewTarget { Search = source, SearchPid = (int)pid, ShellView = hit, Hit = hit,
+            return new PreviewTarget { Search = source, SearchPid = (int)pid, SearchImage = image, ShellView = hit, Hit = hit,
                 Foreground = root, ForegroundAtDown = foregroundAtDown, Point = point };
         }
 
@@ -249,6 +250,11 @@ namespace TrackpadForceClick
             if (target.Search == SearchSource.None || !Native.OwnedBy(target.Foreground,target.SearchPid) ||
                 !Native.OwnedBy(target.ShellView,target.SearchPid) || !Native.IsWindowVisible(target.ShellView) ||
                 Native.GetAncestor(target.ShellView,2) != target.Foreground) return null;
+            string currentImage = PreviewPipe.ProcessImage(target.SearchPid);
+            if (string.IsNullOrEmpty(currentImage) ||
+                !string.Equals(currentImage, target.SearchImage, StringComparison.OrdinalIgnoreCase) ||
+                Identify(currentImage, Native.ClassName(target.Foreground)) != target.Search)
+            { issue = SelectionIssue.SearchRowChanged; return null; }
             if (Native.HasTextInputFocus(target.Foreground,target.ShellView))
             { issue = SelectionIssue.Editing; return null; }
 
@@ -274,7 +280,8 @@ namespace TrackpadForceClick
             if (path == null) { issue = SelectionIssue.SearchPathUnavailable; return null; }
             if (target.SearchPath != null && !string.Equals(path, target.SearchPath, StringComparison.Ordinal))
             { issue = SelectionIssue.SearchRowChanged; return null; }
-            if (row.Current.Name != name || !AtPoint(list.Current.BoundingRectangle, row.Current.BoundingRectangle, target.Point) ||
+            if (!Native.OwnedBy(target.Foreground, target.SearchPid) || !Native.OwnedBy(target.ShellView, target.SearchPid) ||
+                Native.GetAncestor(target.ShellView, 2) != target.Foreground || row.Current.Name != name || !AtPoint(list.Current.BoundingRectangle, row.Current.BoundingRectangle, target.Point) ||
                 (selectionBased && !IsOnlySelected(target, list, row)))
             { issue = SelectionIssue.SearchRowChanged; return null; }
 

@@ -7,7 +7,8 @@ namespace TrackpadForceClick
         None, PasswordRequired, Damaged, Unreadable, CloudOnly, CloudIncomplete,
         NetworkUnavailable, NetworkTimeout, NetworkUnreadable, NetworkBusy,
         DwgNoThumbnail, DwfNoPreview, DxfNoGeometry, DwgRenderFailed, DwgRenderTimeout, VisioNoPreview, DwgTooLarge,
-        DwgRenderRestricted, DwgRuntimeMissing, ImageFileTooLarge, ImageTooManyPixels
+        DwgRenderRestricted, DwgRuntimeMissing,
+        ImageFileTooLarge, ImageTooManyPixels
     }
 
     internal sealed class LocalPreviewReadException : IOException
